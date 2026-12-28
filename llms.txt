@@ -11,6 +11,8 @@ Deployment options include local mail, an offline LAN kit and an Internet MX wit
 
 ## Official resources
 
+- [自建企业邮箱常见问题](https://xiaochi222.github.io/enterprise-mail-rust/readme/#questions) — 断网使用、公网收发条件和邮件审核。
+
 - [项目说明与源码目录 / Documentation and code](https://xiaochi222.github.io/enterprise-mail-rust/readme/)
 - [部署命令与外发验证 / Operators](https://xiaochi222.github.io/enterprise-mail-rust/deploy/internet/)
 - [Plain text project guide](https://xiaochi222.github.io/enterprise-mail-rust/llms-full.txt)

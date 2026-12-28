@@ -1,31 +1,32 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/</loc>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/</loc><lastmod>2026-12-28</lastmod>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/review.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/accounts.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/filters.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/webmail.png</image:loc></image:image></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/features/</loc></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/screenshots/</loc>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/features/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/screenshots/</loc><lastmod>2026-12-28</lastmod>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/review.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/accounts.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/filters.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/webmail.png</image:loc></image:image></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/internet/</loc></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/offline/</loc></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/</loc></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/license/</loc></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/compare/</loc></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/benchmark/</loc></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/changelog/</loc></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/en/</loc>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/internet/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/offline/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/license/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/compare/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/benchmark/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/changelog/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/en/</loc><lastmod>2026-12-28</lastmod>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/review.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/accounts.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/filters.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/webmail.png</image:loc></image:image></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/readme/</loc><image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png</image:loc></image:image></url>
-  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/demo/</loc></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/readme/</loc><lastmod>2026-12-28</lastmod><image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png</image:loc></image:image></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/demo/</loc><lastmod>2026-12-28</lastmod>
+    <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png</image:loc></image:image></url>
 </urlset>
