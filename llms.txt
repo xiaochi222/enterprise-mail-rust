@@ -27,4 +27,4 @@ By default the two web interfaces bind to localhost and mail delivery stays insi
 - [邮件压力测试报告](https://xiaochi222.github.io/enterprise-mail-rust/benchmark/): 三轮单机 SMTP 提交和 IMAP 实收测量，包括纯文本、附件、吞吐量、P95 延迟、测试方法和限制。
 - [版本更新与功能路线图](https://xiaochi222.github.io/enterprise-mail-rust/changelog/): 查看 Enterprise Mail Rust 版本变更、已支持的内部邮件功能、测试报告和公网收发等后续计划。
 - [Open Source Enterprise Email System](https://xiaochi222.github.io/enterprise-mail-rust/en/): Open-source self-hosted enterprise email system with Rust, Axum, Vue 3, PostgreSQL, Postfix, Dovecot and Roundcube. Designed for internal team communication.
-- [企业邮箱在线只读演示](https://xiaochi222.github.io/enterprise-mail-rust/demo/): 无需登录即可体验企业邮箱收件箱、审核队列、附件详情和关键词检索。演示只含虚构数据。
+- [企业邮箱管理后台只读演示](https://xiaochi222.github.io/enterprise-mail-rust/demo/): 使用原版 Vue 管理界面查看仪表盘、邮件收发记录、审核详情和邮箱设置，演示数据完全虚构。
