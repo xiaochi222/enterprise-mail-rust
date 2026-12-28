@@ -1,6 +1,6 @@
 Enterprise Mail Rust  ·  Vue 管理后台
 https://github.com/xiaochi222/enterprise-mail-rust
-Git commit f6910d3b25fc17c12e40c148fc2d31d3f5997da3
+Git commit f2045b414d477b19fe378a50c6d7805accb104c3
 Copyright © 2026 谢嘉鑫 · MIT
 
 MIT License
@@ -81,7 +81,7 @@ SOFTWARE.
 
 {
   "name": "enterprise-mail-admin",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -149,7 +149,7 @@ SOFTWARE.
             <el-icon :size="22"><Menu /></el-icon>
           </button>
           <h1>{{ route.meta.title }}</h1>
-          <span class="version">Rust · 2.6.0</span>
+          <span class="version">Rust · {{ releaseVersion }}</span>
           <el-tag size="small" class="role-tag" :type="roleType">{{ currentUser.角色 }}</el-tag>
           <el-dropdown @command="handleCommand">
             <button class="profile">
@@ -176,6 +176,7 @@ SOFTWARE.
 </template>
 
 <script setup>
+import { version as releaseVersion } from '../package.json'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -791,7 +792,7 @@ button { font: inherit; }
 .page .el-card__header { color: #24344b; font-weight: 600; font-size: 16px; }
 .card-header { justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .el-dialog { max-width: calc(100vw - 32px); overflow-wrap: anywhere; border-radius: 12px; }
-.el-message-box { max-width: calc(100vw - 32px); }
+.el-message-box { max-width: min(440px, calc(100vw - 32px)); overflow-wrap: anywhere; }
 .el-table { --el-table-header-bg-color: #f6f8fb; --el-table-header-text-color: #45546a; }
 .el-table .cell { word-break: normal; overflow-wrap: anywhere; }
 .el-tag { max-width: 100%; }
@@ -871,7 +872,7 @@ export function inactivityState(elapsedMs, minutes) {
 
 ========== frontend/src/utils/activity.js ==========
 
-// 与 2.6.0 版 Compose 中的数据库和 API 时区保持一致。
+// 与 Compose 中的数据库和 API 时区保持一致。
 const dateFormat = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
 })
@@ -2421,7 +2422,7 @@ onMounted(() => {
   statsApi.getDeployment().then(({ data }) => {
     backupInfo.value = data.deployment?.mail_engine === 'stalwart'
       ? '本页备份业务表、Webmail 数据和审核原件。Stalwart 信件保存在独立数据库架构中，完整迁移请备份所有数据卷。'
-      : '本页备份业务表、Webmail 数据、邮件文件和审核原件。支持 2.5.5 和 2.6.0 的 .tar.gz。请另行备份证书、密钥和凭据卷。'
+      : '本页备份业务表、Webmail 数据、邮件文件和审核原件。支持 2.5.5 和 2.6 系列的 .tar.gz。请另行备份证书、密钥和凭据卷。'
   }).catch(() => {})
 })
 onBeforeRouteLeave(to => !busy.value || to.path === '/login')
@@ -2442,7 +2443,17 @@ p { margin: 16px 0 0; }
       <strong>{{ modeLabel }}</strong>
       <span>{{ deployment.mail_engine === 'stalwart' ? 'Stalwart · Rust' : 'Postfix + Dovecot' }}</span>
       <span>PostgreSQL</span>
-      <span :class="{ alert: scan.enabled && !scan.running }">{{ scan.message }}</span>
+      <template v-if="scan.enabled">
+        <span :class="{ alert: !scan.running }">{{ scan.running ? 'ClamAV 在线' : 'ClamAV 无响应' }}</span>
+        <span :class="{ alert: !scan.rspamd_running }">
+          {{ scan.rspamd_running == null ? 'Rspamd 状态未知' : scan.rspamd_running ? 'Rspamd 在线' : 'Rspamd 无响应' }}
+        </span>
+        <span v-if="scan.ready === false" class="alert">收信可能延迟，请检查扫描服务</span>
+      </template>
+      <span v-else>{{ scan.message }}</span>
+    </div>
+    <div v-else-if="scanError" class="deployment" role="status">
+      <span class="alert">暂时无法读取部署和扫描状态，请刷新页面重试</span>
     </div>
     <!-- 统计卡片 -->
     <el-row :gutter="20">
@@ -2585,6 +2596,7 @@ import { canAccess } from '../utils/access'
 const router = useRouter()
 const stats = ref({})
 const scan = ref({})
+const scanError = ref(false)
 const deployment = computed(() => scan.value.deployment)
 const modeLabel = computed(() => ({ public: '公网邮件', lan: '离线局域网', local: '本机部署' })[deployment.value?.mode])
 const canReview = computed(() => canAccess(currentUser.value, { permission: '待审核邮件' }))
@@ -2609,7 +2621,13 @@ async function loadDaily() {
 
 async function loadStats() {
   loadDaily()
-  statsApi.getDeployment().then(res => { scan.value = res.data }).catch(() => { scan.value = {} })
+  statsApi.getDeployment().then(({ data }) => {
+    scan.value = data ?? {}
+    scanError.value = !data?.deployment
+  }).catch(() => {
+    scan.value = {}
+    scanError.value = true
+  })
   try {
     const res = await statsApi.getStats()
     stats.value = res.data
@@ -4748,12 +4766,13 @@ onMounted(() => {
         </el-form-item>
       </el-form>
 
-      <div class="login-footer">Rust 版 · 2.6.0</div>
+      <div class="login-footer">Rust 版 · {{ releaseVersion }}</div>
     </div>
   </div>
 </template>
 
 <script setup>
+import { version as releaseVersion } from '../../package.json'
 import {
   ElAlert, ElForm, ElFormItem, ElInput
 } from 'element-plus'

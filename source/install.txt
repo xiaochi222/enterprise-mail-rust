@@ -1,6 +1,6 @@
 Enterprise Mail Rust  ·  安装与部署
 https://github.com/xiaochi222/enterprise-mail-rust
-Git commit f6910d3b25fc17c12e40c148fc2d31d3f5997da3
+Git commit f2045b414d477b19fe378a50c6d7805accb104c3
 Copyright © 2026 谢嘉鑫 · MIT
 
 MIT License
@@ -124,15 +124,15 @@ x-lan: &lan
   LAN_IP: "${LAN_IP:?Set LAN_IP to the server private IPv4 address}"
 services:
   postgres:
-    image: enterprise-mail-postgres:2.6.0
+    image: enterprise-mail-postgres:2.6.1
   api:
-    image: enterprise-mail-api:2.6.0
+    image: enterprise-mail-api:2.6.1
     environment:
       MAIL_OFFLINE: "1"
     ports: !reset []
     networks: !override [mail, web]
   mailserver:
-    image: "${LAN_MAIL_IMAGE:-enterprise-mail-server:2.6.0}"
+    image: "${LAN_MAIL_IMAGE:-enterprise-mail-server:2.6.1}"
   roundcube:
     environment:
       MAIL_HTTPS: "1"
@@ -140,7 +140,7 @@ services:
     networks: !override [mail, web]
   lan-cert:
     pull_policy: never
-    image: enterprise-mail-api:2.6.0
+    image: enterprise-mail-api:2.6.1
     network_mode: none
     entrypoint: ["/bin/sh", "/issue.sh"]
     environment: *lan
@@ -213,7 +213,7 @@ services:
       scan: {condition: service_healthy}
   scan:
     build: ./deploy/scan
-    image: enterprise-mail-scan:2.6.0
+    image: enterprise-mail-scan:2.6.1
     networks: [inspect, lookups]
     depends_on:
       clamav: {condition: service_healthy}
@@ -625,7 +625,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = '2.6.0'
+VERSION = '2.6.1'
 RUNTIME = ('deploy/init-secrets.sh', 'deploy/start-webmail.sh', 'deploy/roundcube.inc.php',
            'deploy/lan/issue.sh', 'deploy/lan/web.conf.template')
 LAUNCH = ('offline.sh', 'offline.ps1', 'OFFLINE.md')
