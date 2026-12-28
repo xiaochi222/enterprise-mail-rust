@@ -1,0 +1,124 @@
+name: Verify mail delivery
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      RUST_MAIL_PROJECT: enterprise-mail-ci
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build Rust and Vue, then start a clean PostgreSQL stack
+        run: |
+          docker compose config --quiet
+          docker compose up --build --wait --wait-timeout 240 -d
+      - name: Check web interfaces, session enforcement and local delivery
+        shell: python
+        run: |
+          import json
+          import os
+          import secrets
+          import subprocess
+          import urllib.error
+          import urllib.request
+
+          compose = ["docker", "compose"]
+          assert os.environ["RUST_MAIL_PROJECT"] == "enterprise-mail-ci"
+          api = "http://127.0.0.1:24183"
+          webmail = "http://127.0.0.1:28098"
+          token = ""
+
+          def fetch(url, data=None):
+              body = None if data is None else json.dumps(data).encode()
+              headers = {"Content-Type": "application/json"}
+              if token:
+                  headers["Authorization"] = "Bearer " + token
+              request = urllib.request.Request(url, data=body, headers=headers)
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return response.read()
+
+          def call(route, data=None):
+              response = json.loads(fetch(api + "/api/" + route, data))
+              assert response["code"] == 200, route
+              return response["data"]
+
+          health = json.loads(fetch(api + "/health"))
+          assert health["runtime"] == "rust" and health["engine"] == "PostgreSQL"
+          assert health["database"] == "ok" and health["status"] == "ok"
+          assert b'id="app"' in fetch(api)
+          assert b'_user' in fetch(webmail)
+          try:
+              call("domains")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 401
+          else:
+              raise AssertionError("Anonymous access to admin data")
+          admin = subprocess.check_output(compose + [
+              "exec", "-T", "api", "cat", "/run/keys/admin"
+          ]).decode().strip()
+          token = call("auth/login", {"用户名": "admin", "密码": admin})["token"]
+          assert call("auth/me")["角色"] == "超级管理员"
+          assert not call("domains") and not call("email-accounts")
+          call("domains", {"域名": "ci.test", "域名类型": "主域名",
+                           "主机名": "mail.ci.test", "自动生成DNS": False})
+          password = secrets.token_urlsafe(20) + "Aa7!"
+          for address in ["sender@ci.test", "reader@ci.test"]:
+              call("email-accounts", {"邮箱地址": address, "邮箱密码": password})
+
+          probe = r"""
+          import imaplib, smtplib, ssl, sys, time
+          from email import policy
+          from email.message import EmailMessage
+          from email.parser import BytesParser
+
+          password = sys.stdin.read().strip()
+          tls = ssl.create_default_context(cafile="/var/mail-ca/cert.pem")
+          message = EmailMessage()
+          message["From"], message["To"] = "sender@ci.test", "reader@ci.test"
+          message["Subject"] = "Mail delivery check"
+          message.set_content("Internal mail")
+          message.add_attachment(b"OK", maintype="text", subtype="plain", filename="note.txt")
+          with smtplib.SMTP("mailserver", 587, timeout=20) as smtp:
+              smtp.starttls(context=tls)
+              smtp.login(message["From"], password)
+              assert not smtp.send_message(message)
+          with imaplib.IMAP4_SSL("mailserver", 993, ssl_context=tls, timeout=20) as inbox:
+              inbox.login(message["To"], password)
+              for _ in range(60):
+                  inbox.select(readonly=True)
+                  status, ids = inbox.search(None, "ALL")
+                  if status == "OK" and ids[0]:
+                      break
+                  time.sleep(0.5)
+              else:
+                  raise AssertionError("Missing IMAP delivery")
+              assert len(ids[0].split()) == 1
+              status, rows = inbox.fetch(ids[0], "(BODY.PEEK[])")
+              assert status == "OK"
+              mail = BytesParser(policy=policy.default).parsebytes(rows[0][1])
+              assert mail["Subject"] == message["Subject"]
+              assert mail.get_body().get_content().strip() == "Internal mail"
+              assert next(mail.iter_attachments()).get_payload(decode=True) == b"OK"
+          """
+          subprocess.run(compose + ["exec", "-T", "mailserver", "python3", "-c", probe],
+                         input=password.encode(), check=True, timeout=100)
+          assert call("stats")["今日邮件总数"] == 1
+          print("PASS: Webmail, admin authentication, SMTP STARTTLS, IMAPS and attachment")
+      - name: Report service status on failure
+        if: failure()
+        run: docker compose ps -a
+      - name: Remove the disposable CI stack
+        if: always()
+        run: docker compose -p enterprise-mail-ci down -v
