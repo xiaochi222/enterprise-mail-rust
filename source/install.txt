@@ -1,6 +1,6 @@
 Enterprise Mail Rust  ·  安装与部署
 https://github.com/xiaochi222/enterprise-mail-rust
-Git commit af6cc9fa89dbf4e29a0fa3d5d31ae108f1224ff3
+Git commit f6910d3b25fc17c12e40c148fc2d31d3f5997da3
 Copyright © 2026 谢嘉鑫 · MIT
 
 MIT License
@@ -27,7 +27,16 @@ SOFTWARE.
 
 ### Dockerfile
 ### LICENSE
+### compose.lan.yml
+### compose.public.yml
+### compose.stalwart.yml
 ### compose.yml
+### deploy/lan/OFFLINE.md
+### deploy/lan/issue.sh
+### deploy/lan/offline.ps1
+### deploy/lan/offline.sh
+### deploy/lan/pack.py
+### deploy/lan/web.conf.template
 
 
 ========== Dockerfile ==========
@@ -42,6 +51,7 @@ FROM rust:1.90-slim-bookworm AS rust-build
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
+COPY deploy/postgres/delivery.sql deploy/postgres/delivery.sql
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     cargo build --release --locked && \
@@ -63,7 +73,7 @@ FROM runtime AS mail-deps
 RUN apt-get -o Acquire::Retries=3 update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     postfix postfix-pgsql dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-pgsql \
-    python3 python3-psycopg2 supervisor procps && \
+    python3 python3-psycopg2 python3-dkim python3-dnspython supervisor procps && \
     rm -rf /var/lib/apt/lists/* && groupadd -g 5000 vmail && \
     useradd -u 5000 -g vmail -d /var/mail/vhosts -s /usr/sbin/nologin vmail
 
@@ -105,6 +115,174 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+========== compose.lan.yml ==========
+
+# Use together with compose.yml. Bind only the selected private IPv4 address.
+x-lan: &lan
+  LAN_IP: "${LAN_IP:?Set LAN_IP to the server private IPv4 address}"
+services:
+  postgres:
+    image: enterprise-mail-postgres:2.6.0
+  api:
+    image: enterprise-mail-api:2.6.0
+    environment:
+      MAIL_OFFLINE: "1"
+    ports: !reset []
+    networks: !override [mail, web]
+  mailserver:
+    image: "${LAN_MAIL_IMAGE:-enterprise-mail-server:2.6.0}"
+  roundcube:
+    environment:
+      MAIL_HTTPS: "1"
+    ports: !reset []
+    networks: !override [mail, web]
+  lan-cert:
+    pull_policy: never
+    image: enterprise-mail-api:2.6.0
+    network_mode: none
+    entrypoint: ["/bin/sh", "/issue.sh"]
+    environment: *lan
+    volumes:
+      - ./deploy/lan/issue.sh:/issue.sh:ro
+      - lan_ca:/ca
+      - lan_cert:/tls
+    depends_on:
+      api: { condition: service_healthy }
+  gateway:
+    image: nginx:alpine
+    environment:
+      <<: *lan
+      NGINX_ENVSUBST_FILTER: "^LAN_IP$"
+    volumes:
+      - lan_cert:/tls:ro
+      - ./deploy/lan/web.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "${LAN_IP}:${RUST_MAIL_PORT:-24183}:8443"
+      - "${LAN_IP}:${RUST_WEBMAIL_PORT:-28098}:9443"
+    networks: [web, entry]
+    depends_on:
+      lan-cert: { condition: service_completed_successfully }
+      roundcube: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t && wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8443/health && wget -q --no-check-certificate -O /dev/null https://127.0.0.1:9443/"]
+      interval: 8s
+      timeout: 6s
+      retries: 15
+volumes:
+  lan_ca:
+  lan_cert:
+networks:
+  web: { internal: true }
+
+
+========== compose.public.yml ==========
+
+# Explicit Internet MX. Administration and Webmail retain their loopback bindings.
+services:
+  init:
+    environment:
+      MAIL_INITIAL_SENDER: "${MAIL_INITIAL_SENDER:-}"
+  api:
+    environment:
+      MAIL_PUBLIC: "1"
+      MAIL_SCAN: "1"
+      MAIL_FQDN: "${MAIL_FQDN}"
+      MAIL_DOMAIN: "${MAIL_DOMAIN:-}"
+      MAIL_PUBLIC_IP: "${MAIL_PUBLIC_IP:-}"
+      MAIL_INITIAL_SENDER: "${MAIL_INITIAL_SENDER:-}"
+    networks: [inspect]
+  mailserver:
+    environment:
+      MAIL_PUBLIC: "1"
+      MAIL_SCAN: "1"
+      MAIL_FQDN: "${MAIL_FQDN:?Set MAIL_FQDN to the MX host}"
+      MAIL_DOMAIN: "${MAIL_DOMAIN:-}"
+      MAIL_PUBLIC_IP: "${MAIL_PUBLIC_IP:-}"
+    volumes:
+      - dkim:/etc/opendkim/keys:ro
+      - type: bind
+        source: "${MAIL_TLS_DIR:?Set MAIL_TLS_DIR to a directory with fullchain.pem and privkey.pem}"
+        target: /run/public-tls
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [inspect, mx]
+    ports: ["${MAIL_BIND_IP:?Set MAIL_BIND_IP to the server IPv4 address}:25:25"]
+    depends_on:
+      scan: {condition: service_healthy}
+  scan:
+    build: ./deploy/scan
+    image: enterprise-mail-scan:2.6.0
+    networks: [inspect, lookups]
+    depends_on:
+      clamav: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 4 http://127.0.0.1:11333/ping | grep -qi pong"]
+      interval: 8s
+      timeout: 5s
+      retries: 20
+  clamav:
+    image: clamav/clamav:stable
+    environment:
+      CLAMD_CONF_StreamMaxLength: 64M
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_STARTUP_TIMEOUT: "360"
+      FRESHCLAM_CHECKS: "12"
+    networks: [inspect, updates]
+    volumes:
+      - definitions:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 10s
+      timeout: 6s
+      start_period: 180s
+      retries: 18
+networks:
+  mx: {}
+  inspect: {internal: true}
+  lookups: {}
+  updates: {}
+volumes:
+  definitions:
+
+
+========== compose.stalwart.yml ==========
+
+# Independent project and database. Do not override the name with an existing -p.
+name: ${RUST_NATIVE_PROJECT:-enterprise-mail-stalwart}
+x-native: &native
+  MAIL_ENGINE: stalwart
+  STALWART_DOMAIN: "${STALWART_DOMAIN:-office.test}"
+services:
+  postgres:
+    environment: *native
+  api:
+    environment: *native
+    ports: !override ["127.0.0.1:${RUST_NATIVE_PORT:-34183}:8000"]
+  mailserver:
+    build: !override
+      context: .
+      dockerfile: deploy/stalwart/Dockerfile
+    init: true
+    environment: *native
+    volumes: !override
+      - mail_secret:/run/keys:ro
+      - spool:/var/spool/mail_audit
+      - approval:/run/mail-review
+      - tls:/etc/mail-tls
+      - public_ca:/var/mail-ca
+      - native_state:/var/lib/stalwart
+    healthcheck:
+      test: ["CMD", "python3", "/opt/mail/native.py", "check"]
+      start_period: 45s
+      interval: 8s
+      retries: 20
+      timeout: 6s
+  roundcube:
+    ports: !override ["127.0.0.1:${RUST_NATIVE_WEBMAIL_PORT:-38098}:80"]
+volumes:
+  native_state:
 
 
 ========== compose.yml ==========
@@ -167,6 +345,7 @@ services:
       - maildir:/app/mail-storage
       - audit:/app/audit-storage
       - spool:/var/spool/mail_audit
+      - approval:/run/mail-review
       - dkim:/etc/opendkim/keys
       - backups:/backups
     healthcheck:
@@ -183,19 +362,20 @@ services:
     environment:
       <<: *database
     depends_on:
-      postgres: { condition: service_healthy }
+      api: { condition: service_healthy }
     volumes:
       - mail_secret:/run/keys:ro
       - maildir:/var/mail/vhosts
       - audit:/var/mail/audit-storage
       - spool:/var/spool/mail_audit
+      - approval:/run/mail-review
       - postfix:/var/spool/postfix
       - tls:/etc/mail-tls
       - public_ca:/var/mail-ca
     networks: [mail]
     healthcheck:
       <<: *health
-      test: ["CMD-SHELL", "kill -0 $$(cat /var/spool/postfix/pid/master.pid) && doveadm service status imap-login && pgrep -x mail-activity >/dev/null"]
+      test: ["CMD-SHELL", "kill -0 $$(cat /var/spool/postfix/pid/master.pid) && doveadm service status imap-login && pgrep -x mail-activity >/dev/null && test -S /run/mail-review/delivery.sock"]
 
   roundcube:
     image: roundcube/roundcubemail:1.6.x-apache
@@ -234,6 +414,7 @@ volumes:
   maildir:
   audit:
   spool:
+  approval:
   postfix:
   dkim:
   tls:
@@ -243,3 +424,347 @@ volumes:
 networks:
   mail: { internal: true }
   entry: { driver: bridge }
+
+
+========== deploy/lan/OFFLINE.md ==========
+
+# 企业邮箱离线安装 · Enterprise Mail Rust
+
+在联网电脑生成安装包后，将 ZIP 和 SHA-256 校验文件用可信介质带入内网。目标机需预装同架构的 Linux 容器引擎和 Docker Compose 2.24.4 或更高版本。Windows 使用 Docker Desktop 的 Linux 容器模式。请先核对压缩包校验值，再解压到独立目录。
+
+## 选择一个命令
+
+将示例 IP 换成服务器的固定内网 IPv4 地址。只在本机体验可使用 `127.0.0.1`。
+
+| 邮件服务 | Linux | Windows PowerShell |
+| --- | --- | --- |
+| Postfix + Dovecot | `sh offline.sh 192.168.1.20` | `.\offline.ps1 192.168.1.20` |
+| Stalwart | `sh offline.sh 192.168.1.20 stalwart` | `.\offline.ps1 192.168.1.20 stalwart` |
+
+两种服务的项目名与数据库卷独立。默认使用相同端口，同时运行前先设置不同的 `RUST_MAIL_PORT` 与 `RUST_WEBMAIL_PORT`。Stalwart 默认主域为 `office.test`，第一次启动前可设置 `STALWART_DOMAIN`。重跑安装命令请使用相同的项目名、主域和端口。
+
+脚本校验镜像并从本地导入，禁止拉取和构建。首次启动随机生成口令和局域网证书。请保存本目录、生成的环境文件和 Docker 数据卷，勿将它们作为空白安装包重新分发。
+
+1. 在服务器核对生成的 `*-ca.crt` 的 SHA-256 指纹。通过可信渠道发放这份**公有证书**，仅在授权的内网客户端信任该 CA。私钥留在服务器。不要关闭浏览器证书验证。
+2. 打开 `https://192.168.1.20:24183`，用 `admin` 和脚本末尾指令读取的初始口令登录，立即改密。创建或检查企业内部域名，再添加邮箱账号。
+3. 打开 `https://192.168.1.20:28098`，用完整地址登录。局域网各终端通过浏览器收发内部邮件，无需公网 DNS。服务器防火墙仅对受信任子网开放这两个端口。
+4. 更换服务器 IP 或续签局域网证书时，用同样的参数重新运行安装指令。应用级备份不包含全部邮件存储，迁移前须停机并备份整个项目的全部 Docker 卷及环境文件，包括 CA 和凭据卷。禁止使用 `down -v` 清理正式实例。
+
+## Offline installation
+
+Verify the archive and extract it on an offline host with Docker running Linux containers on the same CPU architecture and Compose 2.24.4 or later. Pick one command above, replacing the example address with the server’s private IPv4. The installer verifies and imports the local images, disables builds and pulls, then prints the HTTPS URLs and the command for retrieving the initial admin password.
+
+Distribute only the verified public LAN CA certificate to authorized clients. Sign in as `admin`, change the password, configure your internal domain and add accounts. Use the full address in Webmail. No external DNS, mail relay or Internet access is needed. Keep all volumes, including credentials, mail, the database and the CA, together when backing up or moving the installation. Choose distinct ports when running both engines. Running the installer again requires the original environment values.
+
+The application source is MIT licensed. The bundled Docker images and their dependencies retain their respective upstream licenses. Stalwart is a separate service. Review those licenses before redistributing an installation kit.
+
+
+========== deploy/lan/issue.sh ==========
+
+#!/bin/sh
+# Keep the CA private key exclusively in the offline certificate volume.
+set -eu
+umask 077
+if ! printf '%s\n' "${LAN_IP:-}" | awk -F. '
+  NF!=4 { exit 1 }
+  {for(i=1;i<=4;i++) if ($i!~/^[0-9]+$/ || length($i)>3 || $i>255 || $i~/^0[0-9]/) exit 1
+   if (!($1==10 || ($1==172 && $2>=16 && $2<=31) || ($1==192 && $2==168) || $0=="127.0.0.1")) exit 1}
+  END {if(NR!=1)exit 1}
+'; then
+    echo "Use a private IPv4 address (10/8, 172.16/12, 192.168/16) or 127.0.0.1." >&2
+    exit 1
+fi
+if [ ! -s /ca/issuer.key ] && [ ! -s /ca/issuer.crt ]; then
+    if [ -f /tls/ca.crt ]; then
+        echo "Restore the original lan_ca volume before renewing the certificate." >&2
+        exit 1
+    fi
+    openssl req -new -x509 -nodes -newkey rsa:3072 -days 3650 -sha256 \
+        -subj '/CN=Enterprise Mail Rust LAN CA' \
+        -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+        -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+        -keyout /ca/issuer.key -out /ca/issuer.crt 2>/dev/null
+fi
+test -s /ca/issuer.key
+openssl x509 -in /ca/issuer.crt -checkend 34560000 -noout
+if [ -s /tls/host.key ] && [ -s /tls/host.crt ] && cmp -s /ca/issuer.crt /tls/ca.crt \
+    && openssl x509 -in /tls/host.crt -noout -checkend 2592000 \
+    && openssl verify -CAfile /ca/issuer.crt -verify_ip "$LAN_IP" /tls/host.crt >/dev/null 2>&1; then
+    exit 0
+fi
+tmp=$(mktemp -d /tls/new.XXXXXX)
+trap 'rm -f "$tmp/host.csr" "$tmp/host.key" "$tmp/host.crt" "$tmp/ext"; rmdir "$tmp"' EXIT
+openssl req -new -nodes -newkey rsa:3072 -subj "/CN=$LAN_IP" \
+    -keyout "$tmp/host.key" -out "$tmp/host.csr" 2>/dev/null
+cat > "$tmp/ext" <<EOF
+subjectAltName=IP:$LAN_IP
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+EOF
+openssl x509 -req -sha256 -days 365 -in "$tmp/host.csr" -CA /ca/issuer.crt -CAkey /ca/issuer.key \
+    -CAcreateserial -extfile "$tmp/ext" -out "$tmp/host.crt"
+openssl verify -CAfile /ca/issuer.crt -verify_ip "$LAN_IP" "$tmp/host.crt"
+mv "$tmp/host.key" /tls/host.key
+mv "$tmp/host.crt" /tls/host.crt
+install -m 0644 /ca/issuer.crt /tls/ca.crt
+
+
+========== deploy/lan/offline.ps1 ==========
+
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory, Position = 0)][string]$LanIP,
+    [Parameter(Position = 1)][ValidateSet('postfix', 'stalwart')][string]$Engine = 'postfix'
+)
+$ErrorActionPreference = 'Stop'
+$parsed = [System.Net.IPAddress]::Parse($LanIP)
+if ($parsed.ToString() -cne $LanIP -or $LanIP -notmatch '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|127\.0\.0\.1$)') {
+    throw 'Use a private IPv4 address or 127.0.0.1.'
+}
+function Invoke-MailDocker {
+    & docker @args
+    if ($LASTEXITCODE -ne 0) { throw "Docker exited with status $LASTEXITCODE" }
+}
+$cfg = 'compose.yml'
+$project = 'enterprise-mail-lan'
+if ($Engine -eq 'stalwart') { $cfg = 'compose.stalwart.yml'; $project += '-stalwart' }
+$envFile = "$Engine.env"
+$values = [ordered]@{
+    LAN_IP = $LanIP
+    RUST_MAIL_PROJECT = $project
+    RUST_MAIL_PORT = '24183'
+    RUST_WEBMAIL_PORT = '28098'
+    STALWART_DOMAIN = 'office.test'
+}
+foreach ($key in @('RUST_MAIL_PROJECT','RUST_MAIL_PORT','RUST_WEBMAIL_PORT','STALWART_DOMAIN')) {
+    $value = [Environment]::GetEnvironmentVariable($key)
+    if ($value) {
+        if ($value -cnotmatch '^[a-z0-9_.-]+$') { throw "Invalid $key" }
+        $values[$key] = $value
+    }
+}
+foreach ($port in $values.RUST_MAIL_PORT, $values.RUST_WEBMAIL_PORT) {
+    if ($port -notmatch '^[0-9]{1,5}$' -or [int]$port -lt 1 -or [int]$port -gt 65535) { throw 'Invalid HTTPS port' }
+}
+if ([int]$values.RUST_MAIL_PORT -eq [int]$values.RUST_WEBMAIL_PORT) { throw 'Choose distinct HTTPS ports.' }
+$prior = $env:LAN_IP
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    $env:LAN_IP = $LanIP
+    $expected = ((Get-Content -LiteralPath images.sha256 -Raw).Trim() -split ' ')[0]
+    if ((Get-FileHash -LiteralPath images.tar -Algorithm SHA256).Hash -ne $expected) { throw 'Image checksum mismatch.' }
+    Invoke-MailDocker image load --input images.tar
+    $values.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $envFile -Encoding ascii
+    $base = @('compose', '-p', $values.RUST_MAIL_PROJECT, '--env-file', $envFile, '-f', $cfg)
+    Invoke-MailDocker @base config --quiet
+    Invoke-MailDocker @base up -d --no-build --pull never --wait --wait-timeout 300
+    Invoke-MailDocker @base exec -T gateway nginx -s reload
+    Invoke-MailDocker @base cp gateway:/tls/ca.crt "$project-ca.crt"
+    Write-Output "Admin https://$($LanIP):$($values.RUST_MAIL_PORT)"
+    Write-Output "Webmail https://$($LanIP):$($values.RUST_WEBMAIL_PORT)"
+    Write-Output "LAN CA $project-ca.crt"
+    Write-Output "Initial admin credential: docker compose -p $($values.RUST_MAIL_PROJECT) --env-file $envFile -f $cfg exec -T api cat /run/keys/admin"
+} finally {
+    $env:LAN_IP = $prior
+    Pop-Location
+}
+
+
+========== deploy/lan/offline.sh ==========
+
+#!/bin/sh
+# Run from the extracted LAN kit on a server with Linux containers.
+set -eu
+cd "$(dirname "$0")"
+LAN_IP=${1:?Usage: sh offline.sh 192.168.1.20 [postfix|stalwart]}
+case ${2:-postfix} in
+  postfix) config=compose.yml; envfile=postfix.env; project=enterprise-mail-lan ;;
+  stalwart) config=compose.stalwart.yml; envfile=stalwart.env; project=enterprise-mail-lan-stalwart ;;
+  *) echo "Unknown mail engine" >&2; exit 1 ;;
+esac
+printf '%s\n' "$LAN_IP" | awk -F. '
+  NF!=4 { exit 1 }
+  { for (i=1;i<=4;i++) if ($i!~/^[0-9]+$/ || length($i)>3 || $i>255 || $i~/^0[0-9]/) exit 1
+    if (!($1==10 || ($1==172 && $2>=16 && $2<=31) || ($1==192 && $2==168) || $0=="127.0.0.1")) exit 1 }
+  END { if (NR!=1) exit 1 }' || { echo "Use a private IPv4 address." >&2; exit 1; }
+RUST_MAIL_PROJECT=${RUST_MAIL_PROJECT:-$project}
+RUST_MAIL_PORT=${RUST_MAIL_PORT:-24183}
+RUST_WEBMAIL_PORT=${RUST_WEBMAIL_PORT:-28098}
+STALWART_DOMAIN=${STALWART_DOMAIN:-office.test}
+case "$STALWART_DOMAIN$RUST_MAIL_PROJECT" in *[!a-z0-9_.-]*) echo "Invalid domain or project." >&2; exit 1 ;; esac
+for port in "$RUST_MAIL_PORT" "$RUST_WEBMAIL_PORT"; do
+  case "$port" in ''|*[!0-9]*) exit 1 ;; esac
+  test "$port" -gt 0 && test "$port" -le 65535 || exit 1
+done
+test "$RUST_MAIL_PORT" -ne "$RUST_WEBMAIL_PORT" || { echo "Choose distinct HTTPS ports." >&2; exit 1; }
+export LAN_IP STALWART_DOMAIN RUST_MAIL_PROJECT RUST_MAIL_PORT RUST_WEBMAIL_PORT
+sha256sum -c images.sha256
+docker image load --input images.tar
+printf '%s\n' "LAN_IP=$LAN_IP" "RUST_MAIL_PROJECT=$RUST_MAIL_PROJECT" "STALWART_DOMAIN=$STALWART_DOMAIN" \
+    "RUST_MAIL_PORT=$RUST_MAIL_PORT" "RUST_WEBMAIL_PORT=$RUST_WEBMAIL_PORT" > "$envfile"
+dc() { docker compose -p "$RUST_MAIL_PROJECT" --env-file "$envfile" -f "$config" "$@"; }
+dc config --quiet
+dc up -d --no-build --pull never --wait --wait-timeout 300
+dc exec -T gateway nginx -s reload
+dc cp gateway:/tls/ca.crt "$project-ca.crt"
+printf '%s\n' "Admin: https://$LAN_IP:$RUST_MAIL_PORT" "Webmail: https://$LAN_IP:$RUST_WEBMAIL_PORT" \
+  "LAN CA: $project-ca.crt" "Initial admin credential: docker compose -p $RUST_MAIL_PROJECT --env-file $envfile -f $config exec -T api cat /run/keys/admin"
+
+
+========== deploy/lan/pack.py ==========
+
+"""Build a portable Linux container kit. Only images and listed launch files are exported."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+VERSION = '2.6.0'
+RUNTIME = ('deploy/init-secrets.sh', 'deploy/start-webmail.sh', 'deploy/roundcube.inc.php',
+           'deploy/lan/issue.sh', 'deploy/lan/web.conf.template')
+LAUNCH = ('offline.sh', 'offline.ps1', 'OFFLINE.md')
+
+
+def run(*cmd, env=None, output=False):
+    r = subprocess.run(cmd, check=True, cwd=ROOT, env=env,
+                       stdout=subprocess.PIPE if output else None)
+    return r.stdout.decode('utf-8').strip() if output else None
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as fp:
+        for chunk in iter(lambda: fp.read(4 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def compose(native, saved):
+    env = dict(os.environ, LAN_IP='127.0.0.1', STALWART_DOMAIN='office.test')
+    env['LAN_MAIL_IMAGE'] = f"enterprise-mail-{'stalwart' if native else 'server'}:{VERSION}"
+    cmd = ['docker', 'compose', '-p', 'enterprise-mail-pack', '-f', 'compose.yml']
+    if native:
+        cmd.extend(['-f', 'compose.stalwart.yml'])
+    cmd.extend(['-f', 'compose.lan.yml'])
+    run(*cmd, 'build', 'postgres', 'api', 'mailserver', env=env)
+    cfg = json.loads(run(*cmd, 'config', '--no-path-resolution', '--format', 'json', env=env, output=True))
+    cfg['name'] = '${RUST_MAIL_PROJECT:-enterprise-mail-lan' + ('-stalwart' if native else '') + '}'
+    for item in (*cfg['networks'].values(), *cfg['volumes'].values()):
+        item.pop('name', None)
+    for name, service in cfg['services'].items():
+        service.pop('build', None)
+        service['pull_policy'] = 'never'
+        if name != 'gateway' and service.get('ports'):
+            raise ValueError('Unexpected public port in LAN configuration')
+        for mount in service.get('volumes', []):
+            if mount['type'] == 'bind' and mount['source'].removeprefix('./') not in RUNTIME:
+                raise ValueError('Unexpected bind mount')
+        variables = service.get('environment', {})
+        if 'LAN_IP' in variables:
+            variables['LAN_IP'] = '${LAN_IP:?LAN_IP required}'
+        if 'STALWART_DOMAIN' in variables:
+            variables['STALWART_DOMAIN'] = '${STALWART_DOMAIN:-office.test}'
+        if name == 'gateway':
+            for binding in service['ports']:
+                binding['host_ip'] = '${LAN_IP:?LAN_IP required}'
+                binding['published'] = ('${RUST_MAIL_PORT:-24183}' if binding['target'] == 8443
+                                        else '${RUST_WEBMAIL_PORT:-28098}')
+        original = service['image']
+        if original not in saved:
+            if subprocess.run(['docker', 'image', 'inspect', original],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                run('docker', 'pull', original)
+            ident = run('docker', 'image', 'inspect', '--format', '{{.Id}}', original, output=True)
+            # The kit must not replace an unrelated nginx, Debian or Roundcube tag at the destination.
+            tag = 'enterprise-mail-offline/' + name + ':' + VERSION + '-' + ident.split(':')[1][:12]
+            run('docker', 'image', 'tag', original, tag)
+            saved[original] = tag
+        service['image'] = saved[original]
+    return json.dumps(cfg, ensure_ascii=False, indent=2) + '\n'
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--output', type=Path, help='Destination ZIP outside the source tree')
+    args = p.parse_args()
+    arch = run('docker', 'version', '--format', '{{.Server.Os}}-{{.Server.Arch}}', output=True)
+    if not arch.startswith('linux-'):
+        raise SystemExit('Select Linux containers first.')
+    file = (args.output or ROOT.parent / f'enterprise-mail-rust-{VERSION}-offline-{arch}.zip').resolve()
+    if file.is_relative_to(ROOT) or file.suffix.lower() != '.zip':
+        raise SystemExit('Choose a .zip outside the repository.')
+    file.parent.mkdir(parents=True, exist_ok=True)
+    saved = {}
+    configs = {'compose.yml': compose(False, saved), 'compose.stalwart.yml': compose(True, saved)}
+    with tempfile.TemporaryDirectory(dir=file.parent) as scratch:
+        tmp = Path(scratch)
+        tar = tmp / 'images.tar'
+        run('docker', 'image', 'save', '-o', str(tar), *sorted(set(saved.values())))
+        bundle = tmp / 'kit.zip'
+        with zipfile.ZipFile(bundle, 'w', zipfile.ZIP_DEFLATED, compresslevel=2, allowZip64=True) as z:
+            for name, content in configs.items():
+                z.writestr(name, content)
+            for name in RUNTIME + ('LICENSE',):
+                z.write(ROOT / name, name)
+            for name in LAUNCH:
+                z.write(ROOT / 'deploy/lan' / name, name)
+            z.writestr('images.sha256', digest(tar) + '  images.tar\n')
+            z.write(tar, 'images.tar')
+        bundle.replace(file)
+    checksum = digest(file)
+    file.with_suffix('.zip.sha256').write_text(checksum + '  ' + file.name + '\n', encoding='utf-8')
+    print(arch, file, checksum)
+
+
+if __name__ == '__main__':
+    main()
+
+
+========== deploy/lan/web.conf.template ==========
+
+map $server_port $mail_origin {
+    8443 api:8000;
+    9443 roundcube:80;
+}
+server {
+    listen 8443 ssl;
+    listen 9443 ssl;
+    server_name ${LAN_IP} 127.0.0.1;
+    set $badname 0;
+    if ($host != ${LAN_IP}) { set $badname 1; }
+    if ($host = 127.0.0.1) { set $badname 0; }
+    if ($badname = 1) { return 421; }
+    allow 10.0.0.0/8;
+    allow 172.16.0.0/12;
+    allow 192.168.0.0/16;
+    allow 127.0.0.1;
+    deny all;
+    server_tokens off;
+    ssl_certificate /tls/host.crt;
+    ssl_certificate_key /tls/host.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 512m;
+    resolver 127.0.0.11 valid=15s ipv6=off;
+    access_log off;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    location / {
+        proxy_pass http://$mail_origin;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header Connection "";
+        proxy_http_version 1.1;
+        proxy_cookie_flags ~ secure;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+}

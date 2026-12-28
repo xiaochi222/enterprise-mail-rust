@@ -1,6 +1,6 @@
 Enterprise Mail Rust  ·  邮件投递与数据库
 https://github.com/xiaochi222/enterprise-mail-rust
-Git commit af6cc9fa89dbf4e29a0fa3d5d31ae108f1224ff3
+Git commit f6910d3b25fc17c12e40c148fc2d31d3f5997da3
 Copyright © 2026 谢嘉鑫 · MIT
 
 MIT License
@@ -25,18 +25,152 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+### deploy/INTERNET.md
 ### deploy/init-secrets.sh
 ### deploy/login-log.conf
+### deploy/mail/delivery.py
 ### deploy/mail/dovecot.conf
 ### deploy/mail/entrypoint.sh
 ### deploy/mail/main.cf
+### deploy/mail/policy.py
+### deploy/mail/public.cf
+### deploy/mail/public.sh
 ### deploy/mail/services.cf
 ### deploy/mail/supervisor.conf
+### deploy/mail/verify-tls.sh
+### deploy/mail/verify_dns.py
 ### deploy/mail_hook.py
+### deploy/postgres/delivery.sql
 ### deploy/postgres/init.sh
 ### deploy/postgres/schema.sql
+### deploy/public.py
 ### deploy/roundcube.inc.php
+### deploy/scan/Dockerfile
+### deploy/scan/local.d/actions.conf
+### deploy/scan/local.d/antivirus.conf
+### deploy/scan/local.d/dkim.conf
+### deploy/scan/local.d/dkim_signing.conf
+### deploy/scan/local.d/dmarc.conf
+### deploy/scan/local.d/force_actions.conf
+### deploy/scan/local.d/fuzzy_check.conf
+### deploy/scan/local.d/logging.inc
+### deploy/scan/local.d/milter_headers.conf
+### deploy/scan/local.d/options.inc
+### deploy/scan/local.d/spf.conf
+### deploy/scan/local.d/worker-controller.inc
+### deploy/scan/local.d/worker-normal.inc
+### deploy/scan/local.d/worker-proxy.inc
+### deploy/stalwart/Dockerfile
+### deploy/stalwart/hook.py
+### deploy/stalwart/native.py
+### deploy/stalwart/provision.py
 ### deploy/start-webmail.sh
+
+
+========== deploy/INTERNET.md ==========
+
+# 公网收发与运维 · Internet MX operations
+
+[English](#english) · [本机部署](../README.md) · [离线局域网](lan/OFFLINE.md) · [版本记录](https://xiaochi222.github.io/enterprise-mail-rust/changelog/)
+
+## 首次上线
+
+本模式让邮件服务器与外部域直接交换 SMTP 邮件。用户仍通过 Roundcube 收发，管理员仍通过 Vue 后台管理。建议新建一个独立项目验证域名，再决定是否切换生产 MX。
+
+### 1. 核对基础条件
+
+- 一台支持 Linux 容器的服务器，安装 Python 3.9+、Docker Engine 和 Docker Compose 2.24.4+。首次启动会构建镜像和初始化病毒库，请为 ClamAV 留足内存、磁盘和更新时间。
+- 一个由你管理的域名、固定的公网 IPv4 和指向邮件主机名的 PTR。确认运营商允许双向 TCP 25。入站 25 提供 STARTTLS，只接收本地有效目标，不提供账号登录或第三方中继。出站直接连接收件域 MX。
+- 一个专用目录，包含受信任的 `fullchain.pem` 和配对的无口令 `privkey.pem`。完整链从服务器证书开始，需匹配邮件主机名。将文件复制到目录内，限制私钥读取权限，不要挂载整个证书管理目录或使用指向目录外的符号链接。
+- 在独立终端设置 `PUBLIC_IPV4` 为服务器真实公网 IPv4。将下方的 `example.org` 和 `/srv/mail-tls` 换成实际值。示例默认主机名为 `mail.example.org`。不要对示例域名发布记录。
+
+### 2. 生成密钥并查看 DNS 记录
+
+在源码根目录执行。准备阶段证书目录可以为空，脚本启动数据库与仅本机可见的管理服务，初始化 DKIM 并打印 DNS 记录。此时不对主机发布 SMTP 端口。
+
+```sh
+python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postmaster --prepare
+```
+
+首次启动前确定以下参数。准备、启动和续期使用同一组参数。
+
+| 选项 | 用途 |
+| --- | --- |
+| `--engine stalwart` | 使用 Rust 实现的 SMTP、IMAP、POP3。省略则使用 Postfix 与 Dovecot。 |
+| `--sender postmaster` | 仅首次创建管理员时开通 `postmaster@example.org` 并授权域外发送。省略时由管理员手动开通并授权。重启不会恢复已撤销的授权。 |
+| `--host mx.example.org` | 指定该域下的邮件主机名，默认使用 `mail` 子域。证书和 PTR 必须一致。 |
+| `--bind 192.168.1.20` | NAT 场景绑定本机实际地址，网关另行转发 TCP 25 并确保出口使用指定公网 IP。 |
+| `--admin-port 24184 --webmail-port 28099` | 避开本机版使用的 `24183` 和 `28098`。 |
+| `--project mail-production` | 选择独立项目名。请勿复用已有内网安装的项目名。 |
+
+| 类型 | 发布位置与检查方式 |
+| --- | --- |
+| A | `mail.example.org` 指向公网 IPv4。 |
+| MX | 在根域添加优先级 10、目标为该邮件主机的记录。已有邮件业务请先规划切换，避免影响收信。 |
+| PTR | 由 IP 提供商设置反向解析，目标为同一邮件主机。 |
+| SPF | 根域只能有一条 SPF 策略。合并现有来源。部署检查识别直接授权的 `mx` 或 `ip4`，复杂策略需另行核对。 |
+| DKIM | 在 `default._domainkey` 发布脚本输出的完整公钥，多段引号内的内容同属一条 TXT。私钥保存在 `dkim` 卷中。 |
+| DMARC | 在 `_dmarc` 发布一条策略。根据现有发信源先核对对齐结果，再选择 `none`、`quarantine` 或 `reject`。 |
+
+### 3. 用一条命令上线
+
+DNS 传播后，在原目录执行同一命令并去掉 `--prepare`。如需使用 Stalwart，请在两次命令中都加 `--engine stalwart`。
+
+```sh
+python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postmaster
+```
+
+脚本会检查证书链、主机名、有效期、私钥和六类 DNS 记录。新部署检查通过后启动扫描器、邮件服务和 Webmail，仅将 TCP 25 绑定到指定网卡。检查失败请按输出修复并重试。配置写入 `.local/<项目名>.env`，初始口令只存储在 Docker 卷内。使用脚本输出的命令在本机私密终端查看初始密码，登录后立即修改。
+
+默认项目名为 `enterprise-mail-public` 或 `enterprise-mail-public-stalwart`。后台和 Webmail 仍绑定 `127.0.0.1`。异地管理可通过受控的 SSH 隧道或有访问控制的 HTTPS 网关。不要把数据库、扫描器、内部投递端口或明文后台映射到公网。
+
+### 4. 验收与维护
+
+1. 用管理后台检查域名、账号和「域外发送权限」。未授权账号不能外发，优先级数值越高越优先，同级禁止优先。分发组需要单独允许接收外部来信。强制抄送和密送仅允许有效本地邮箱，使用前应取得组织授权。
+2. 从你控制的外部邮箱向本域测试邮箱发信，确认收件、附件、审计记录和审核队列。再从已授权邮箱回复，检查外部收件方的原始邮件头、SPF、DKIM 和 DMARC 结果，核对回信和退信。分别测试双向 TCP 25。DNS 检查不能替代外部邮箱验收。
+3. 入站通过 Rspamd 和 ClamAV 检查。拒绝策略或病毒命中可在 SMTP 阶段返回 5xx，隔离标记进入待审核，扫描暂不可用时返回 4xx 等待对端重试。安装后监控病毒库更新时间和可用内存。使用 `docker compose` 时沿用脚本输出中的项目名、环境文件与 `-f` 参数，追加 `ps -a` 或 `logs --tail 80 scan clamav mailserver`。日志可能含隐私，请勿直接公开。
+4. 证书续签后更新专用目录并重新执行上线命令。Stalwart 会重新加载证书，Postfix 会重载配置。Stalwart 新增域名后使用相同 Compose 参数执行 `restart mailserver`。额外域名需要各自的 DNS 记录和签名密钥。
+5. 部署工具不会替你注册域名、改 DNS 或 PTR、申请证书、解除运营商端口限制或保障收件箱排名。发布前的跨域验证使用独立的模拟 DNS 和 SMTP 对端，未向真实客户发信。
+
+<a id="backup"></a>
+
+## 备份与升级 · Backup and upgrade
+
+**应用备份**　在后台生成归档，下载后将它当作含有邮件和密码散列的敏感数据保存。上传和恢复是两个步骤。恢复会重写业务记录，合并可识别的独立邮件文件，并结束现有登录会话。恢复前暂停写入并保留完整冷备份。v2.5.5 归档可用于 Postfix 方案。v2.6.0 归档会校验引擎。Stalwart 的邮件、索引和队列使用 PostgreSQL 的独立 `mailstore` 架构，后台归档不含这部分。
+
+**整机备份**　记录当前版本、架构、项目名、启动命令和镜像版本。停掉同一项目的服务，确认没有其他容器写入这些卷。使用存储快照或备份工具同时保存该项目的全部 Docker 卷、受保护的环境文件、外部 TLS 目录和部署目录。包含数据库、Maildir 或 Stalwart 存储、审核原件、凭据、DKIM 密钥和局域网 CA。备份应加密并在隔离环境中演练恢复。不要使用 `down -v` 清理正式实例。
+
+**升级**　保留原始卷，先在隔离副本上测试同一引擎和配置，再用新版本执行原部署命令。升级到本版会让原来只保存在后台的规则开始影响投递，务必先核对隔离组、强制抄送、审核到期动作和邮箱名单。发现异常时，用旧版本和同一时间点的完整快照恢复。切换协议服务请建立新实例并单独规划邮箱迁移。
+
+**Backup** — The console archive includes application tables, Webmail data, review files and Postfix Maildir messages. It excludes runtime secrets, private keys and Stalwart’s PostgreSQL mail store. Importing an archive is separate from restoring it. Restore replaces business records, merges recognized files and ends existing admin sessions. Pause writes first. Archives are engine-specific. Version 2.5.5 archives belong to the Postfix deployment.
+
+**Full recovery** — Record the release, CPU architecture, project name, container images and startup options. Stop the project and snapshot all its Docker volumes together with the environment, deployment files and externally managed TLS directory. Encrypt backups and rehearse recovery on an isolated host. Restore using a matching release and engine. Review previously configured delivery rules before upgrading. Keep the old volumes and plan a separate migration if you change engines.
+
+## English
+
+### Send and receive Internet mail
+
+Use a Linux container host with Python 3.9+, Docker Compose 2.24.4+, a domain you control, a fixed public IPv4 with reverse DNS, inbound and outbound TCP 25, and a certificate trusted for the MX host. This mode delivers directly to remote MX servers. Account access remains on Roundcube.
+
+Set `PUBLIC_IPV4` to your actual public IPv4 and replace the example domain and dedicated certificate directory. Use an empty directory for preparation if the certificate is pending. Run these commands from the source root, completing the DNS and TLS steps between them.
+
+```sh
+python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postmaster --prepare
+```
+
+1. Preparation starts the local admin service and PostgreSQL. It prints the A, MX, PTR, SPF, DKIM and DMARC records without publishing SMTP. Have your IP provider configure PTR. Merge existing SPF sources into one record. The preflight checks explicit `ip4` or `mx` authorization. Publish a single DKIM TXT record at `default._domainkey`. Never publish the private key.
+2. Put `fullchain.pem` (leaf first) and the matching, unencrypted `privkey.pem` in that dedicated directory with restrictive file permissions. The certificate must cover `mail.example.org` or the hostname you chose with `--host`. Files must resolve inside that directory.
+3. For Stalwart add `--engine stalwart` to both commands. Use `--bind` for the server's local IP behind NAT. Forward TCP 25 and confirm that outbound mail exits on the advertised IP. Set `--admin-port` and `--webmail-port` if local ports are occupied. Use a dedicated project and repeat with the original parameters.
+
+```sh
+python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postmaster
+```
+
+The launcher validates DNS, TLS and key matching before publishing a new MX. It activates Rspamd, ClamAV and outbound DKIM signing. A DMARC quarantine verdict goes to manual review. A scanner outage defers delivery. Check antivirus updates and logs regularly. Renew certificates externally and repeat the launch command to reload them.
+
+The optional `--sender` flag creates and authorizes one mailbox on first initialization only. Retrieve credentials using the printed commands in a private terminal and change them immediately. Explicitly authorize any other senders in the console. External recipients are denied by default. A deny rule wins at equal priority. Mandatory copies require a local mailbox.
+
+Keep the admin console and Webmail on loopback. Use an authenticated HTTPS gateway or a protected tunnel for remote access. Verify both directions with an external mailbox you control. Inspect the received headers for SPF, DKIM and DMARC alignment and verify attachments, bounces and message review. Isolated lab checks cannot establish public routing, IP reputation or inbox placement. See [backup and upgrade](#backup) before migrating.
 
 
 ========== deploy/init-secrets.sh ==========
@@ -63,6 +197,9 @@ for key in root app router hook web; do
     chmod 0400 "/keys/postgres/$key"
 done
 generate /keys/api/admin 16
+if [ -n "${MAIL_INITIAL_SENDER:-}" ] && [ ! -e /keys/postgres/initialized ]; then
+    generate /keys/api/first-mail 24
+fi
 generate /keys/web/session 12
 install -m 0400 /keys/postgres/app /keys/api/app
 install -m 0400 /keys/postgres/router /keys/mail/router
@@ -86,6 +223,146 @@ killasgroup=true
 stderr_logfile=/var/log/mail-activity.err
 stderr_logfile_maxbytes=1MB
 stderr_logfile_backups=2
+
+
+========== deploy/mail/delivery.py ==========
+
+"""Final submission on loopback. Approval requests arrive on a private Unix socket."""
+import json
+import os
+import re
+import smtplib
+import socketserver
+import sys
+from email import policy as email_policy
+from email.parser import BytesHeaderParser
+from email.utils import getaddresses
+from pathlib import Path
+
+from policy import Denied, connect, domain, event, plan
+
+QUEUE = '/run/mail-review/delivery.sock'
+
+
+class Unconfirmed(Exception):
+    pass
+
+
+def prepare(raw, sender, route):
+    raw = re.sub(br'\r?\n', b'\r\n', raw)
+    if not route.visible and not route.external:
+        return raw
+    msg = BytesHeaderParser(policy=email_policy.default).parsebytes(raw)
+    if route.visible:
+        current = {v.lower() for _, v in getaddresses(msg.get_all('Cc', []))}
+        new = sorted(route.visible - current)
+        if new:
+            head, sep, body = raw.partition(b'\r\n\r\n')
+            if not sep:
+                raise Denied('邮件缺少正文分隔行')
+            # Do not reserialize MIME content, especially signed attachments.
+            lines = [b'Cc: ' + b',\r\n '.join(x.encode('ascii') for x in new)]
+            old_cc = re.findall(br'(?im)^cc:[^\r\n]*(?:\r\n[ \t][^\r\n]*)*', head)
+            if old_cc:
+                addresses = [v.partition(b':')[2].strip() for v in old_cc]
+                lines[0] += b',\r\n ' + b',\r\n '.join(addresses)
+                head = re.sub(br'(?im)^cc:[^\r\n]*(?:\r\n[ \t][^\r\n]*)*(?:\r\n|$)', b'', head)
+            raw = head.rstrip(b'\r\n') + b'\r\n' + lines[0] + sep + body
+    if route.external:
+        import dkim
+        authors = getaddresses(msg.get_all('From', []))
+        if len(authors) != 1 or authors[0][1].lower() != sender.lower():
+            raise Denied('外发邮件的 From 必须与发件邮箱一致')
+        name = domain(sender)
+        if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', name):
+            raise Denied('无效的签名域名')
+        key = Path('/etc/opendkim/keys') / name / 'default.private'
+        signature = dkim.sign(raw, b'default', name.encode('ascii'), key.read_bytes(),
+                              canonicalize=(b'relaxed', b'relaxed'), signature_algorithm=b'rsa-sha256')
+        raw = signature + raw
+    return raw
+
+
+def deliver(sender, route, raw, record_id):
+    payload = prepare(raw, sender, route)
+    # One SMTP transaction, no DATA until every destination has been accepted.
+    smtp = smtplib.SMTP('127.0.0.1', 10026, timeout=35)
+    try:
+        smtp.ehlo_or_helo_if_needed()
+        code, reply = smtp.mail(sender)
+        if not 200 <= code < 300:
+            raise smtplib.SMTPResponseException(code, reply)
+        for recipient in route.recipients:
+            code, reply = smtp.rcpt(recipient)
+            if not 200 <= code < 300:
+                raise smtplib.SMTPResponseException(code, reply)
+        try:
+            code, reply = smtp.data(payload)
+        except (smtplib.SMTPServerDisconnected, TimeoutError, OSError) as exc:
+            raise Unconfirmed from exc
+        if not 200 <= code < 300:
+            raise smtplib.SMTPResponseException(code, reply)
+    finally:
+        smtp.close()
+    if route.copies:
+        try:
+            with connect() as db, db.cursor() as cursor:
+                event(cursor, sender, ','.join(sorted(route.copies)), '已检查本地抄送地址',
+                      log_id=record_id, action='规则抄送入队', status='通过')
+        except Exception as exc:
+            # A bookkeeping failure must not resubmit mail already accepted.
+            print('Failed to log policy copy', record_id, type(exc).__name__, file=sys.stderr)
+
+
+def approval(log_id, raw):
+    # The admin API reserves and commits one approval before contacting us.
+    with connect() as db, db.cursor() as cursor:
+        cursor.execute("""SELECT r.id,r.邮件方向,a.发件人,a.收件人
+            FROM 邮件审计日志 a JOIN 邮件收发记录 r ON r.id::text=a.邮件id
+            JOIN 待审核邮件 p ON p.邮件id=a.邮件id
+            WHERE a.id=%s AND a.操作类型='放行投递中' AND p.审核状态 IN ('待审核','待处理')
+            AND a.发件人=p.发件人 AND a.收件人=p.收件人""", (log_id,))
+        record = cursor.fetchone()
+        if not record:
+            raise Denied('审核记录不存在或已经结束')
+        record_id, direction, sender, recipient = record
+        sender = '' if sender == '<>' else sender
+        if ',' in recipient:
+            raise Denied('审核仅允许每条记录对应一个信封收件人')
+        route = plan(cursor, sender, recipient, direction == '接收', include_reviews=False)
+        if route.restricted:
+            raise Denied('当前邮箱黑白名单限制该邮件投递')
+    deliver(sender, route, raw, record_id)
+
+
+class Review(socketserver.StreamRequestHandler):
+    timeout = 60
+
+    def handle(self):
+        try:
+            log_id, size = json.loads(self.rfile.readline(256))
+            if not (isinstance(log_id, int) and isinstance(size, int) and 0 < size <= 52_428_800):
+                raise ValueError
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError
+            approval(log_id, raw)
+            answer = 'OK'
+        except Denied as exc:
+            answer = 'DENIED ' + str(exc)[:180].replace('\n', ' ').replace('\r', ' ')
+        except Unconfirmed:
+            answer = 'UNKNOWN'
+        except Exception as exc:
+            print('Approval error:', type(exc).__name__, file=sys.stderr, flush=True)
+            answer = 'ERROR'
+        self.wfile.write((answer + '\n').encode())
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    Path(QUEUE).unlink(missing_ok=True)
+    with socketserver.ThreadingUnixStreamServer(QUEUE, Review) as server:
+        server.serve_forever()
 
 
 ========== deploy/mail/dovecot.conf ==========
@@ -163,6 +440,7 @@ case "$router_password" in
     ''|*[!0-9a-f]*) echo "Invalid database credential" >&2; exit 1 ;;
 esac
 install -d -m 0750 -o vmail -g vmail /var/spool/postfix/mail_hook_logs
+install -d -m 0700 -o vmail -g vmail /run/mail-review
 chown vmail:vmail /var/mail/vhosts /var/mail/audit-storage /var/spool/mail_audit
 touch /var/log/dovecot-info.log /var/log/mail.log
 chmod 0600 /var/log/dovecot-info.log /var/log/mail.log
@@ -218,6 +496,15 @@ fi
 cp /etc/postfix/master.cf.base /etc/postfix/master.cf
 postconf -MX smtp/inet
 cat /opt/mail/services.cf >> /etc/postfix/master.cf
+rm -f /run/mail-public
+if [ "${MAIL_SCAN:-0}" = 1 ]; then
+    postconf -e 'smtpd_milters = inet:scan:11332' 'milter_default_action = tempfail' \
+        'milter_protocol = 6' 'milter_content_timeout = 90s'
+fi
+if [ "${MAIL_PUBLIC:-0}" = 1 ]; then
+    /bin/sh /opt/mail/public.sh
+fi
+postfix check
 exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf
 
 
@@ -241,7 +528,7 @@ mailbox_size_limit = 0
 default_transport = error:external delivery disabled
 relay_transport = error:external relay disabled
 smtpd_relay_restrictions = reject_unauth_destination
-smtpd_recipient_restrictions = reject_unlisted_recipient, permit_sasl_authenticated, reject
+smtpd_recipient_restrictions = reject_unlisted_recipient, check_policy_service unix:private/mailpolicy, permit_sasl_authenticated, reject
 smtpd_sender_login_maps = proxy:pgsql:/etc/postfix/owners.cf
 smtpd_sender_restrictions = reject_sender_login_mismatch
 smtpd_sasl_type = dovecot
@@ -257,23 +544,347 @@ virtual_alias_maps = proxy:pgsql:/etc/postfix/aliases.cf, proxy:pgsql:/etc/postf
 virtual_transport = lmtp:unix:private/dovecot-lmtp
 mailhook_destination_recipient_limit = 1
 
+smtpd_policy_service_default_action = 451 4.3.0 Delivery policy unavailable
+smtpd_policy_service_timeout = 20s
+smtpd_policy_service_try_limit = 1
+
+
+========== deploy/mail/policy.py ==========
+
+"""Envelope policy shared by SMTP RCPT, the content filter and approved releases."""
+from dataclasses import dataclass, field
+from pathlib import Path
+import re
+import socket
+import sys
+
+import psycopg2
+
+
+PUBLIC = Path('/run/mail-public').is_file()
+
+
+class Denied(Exception):
+    """A permanent decision. Never return a rule name or address in an SMTP reply."""
+
+
+@dataclass
+class Route:
+    recipients: list = field(default_factory=list)
+    visible: set = field(default_factory=set)
+    copies: set = field(default_factory=set)
+    reviews: list = field(default_factory=list)
+    restricted: list = field(default_factory=list)
+    external: bool = False
+
+
+def connect():
+    return psycopg2.connect(
+        host='postgres', port=5432, user='mailhook', dbname='mail',
+        password=Path('/run/mail-hook-password').read_text(encoding='ascii').strip(),
+        connect_timeout=6, application_name='delivery-policy', options='-c statement_timeout=12000',
+    )
+
+
+def domain(address):
+    return address.rpartition('@')[2].lower()
+
+
+def base(address):
+    return re.sub(r'\+[^@]*@', '@', address, count=1).lower()
+
+
+def applicable(kind, target, account):
+    if not account:
+        return False
+    return (kind == '全部用户' or kind == '用户' and account[0] == target
+            or kind == '用户组' and target in account[2])
+
+
+def matches(pattern, name):
+    pattern = pattern.lower()
+    if pattern.startswith('*.'):
+        return name.endswith(pattern[1:])
+    return name == pattern
+
+
+def applies_to_address(kind, target, account):
+    return (kind == '全部邮箱' or kind == '域名' and account[1] == target
+            or kind == '邮箱账号' and account[0] == target)
+
+
+def plan(cursor, sender, recipient, incoming=False, login=None, *, include_reviews=True):
+    """Validate a single envelope recipient and all of its effective destinations.
+
+    Account IDs, including explicit user-group memberships, are the IDs the rule
+    editor submits. Department labels alone do not grant group membership.
+    """
+    if not recipient or not re.fullmatch(r'[^@\s<>]+@[^@\s<>]+', recipient):
+        raise Denied('无效的信封收件人')
+    if sender and not re.fullmatch(r'[^@\s<>]+@[^@\s<>]+', sender):
+        raise Denied('无效的信封发件人')
+    route = Route()
+
+    def rows(sql, args=()):
+        cursor.execute(sql, args)
+        return cursor.fetchall()
+
+    domains = {d for d, in rows('SELECT domain FROM mail_domains')}
+    hosted = {d for d, in rows('SELECT lower(域名) FROM 企业域名')}
+    target = base(recipient)
+    origin = sender.lower()
+    if incoming:
+        if not PUBLIC or domain(recipient) not in domains or (sender and domain(sender) in hosted):
+            raise Denied('不允许的外部来源或目标域')
+    elif not sender or domain(sender) not in domains:
+        raise Denied('仅允许从已启用的本域账号发送')
+
+    groups = rows('SELECT 是否允许外部发送, 需要审核, 管理员邮箱 FROM 邮件分发组 '
+                  'WHERE lower(组邮箱)=%s AND 状态=1 AND 投递启用=1', (target,))
+    if groups:
+        allow_external, needs_review, auditor = groups[0]
+        if incoming and not allow_external:
+            raise Denied('分发组已禁用外部来信')
+        if needs_review:
+            route.reviews.append(dict(keyword=target, type='group', auditor=auditor))
+        addresses = [r for r, in rows('SELECT destination FROM mail_groups WHERE address=%s', (target,))]
+        if not addresses:
+            raise Denied('分发组没有可投递成员')
+    else:
+        addresses = [recipient]
+
+    def mapping(addresses):
+        keys = {x.lower() for x in addresses}
+        keys.update(base(x) for x in addresses)
+        return list(keys)
+
+    # Resolve aliases once and send to exactly the local recipients we checked.
+    # An external address in a distribution group must never become a relay.
+    aliases = {k: (to, send, forward) for k, to, send, forward in rows(
+        'SELECT address,destination,send_enabled,forward_enabled FROM mail_aliases '
+        'WHERE address=ANY(%s)', (mapping([origin, *addresses]),))}
+    def resolve(address, sending=False):
+        address = address.lower()
+        for name in (address, base(address)):
+            if name in aliases:
+                to, send, forward = aliases[name]
+                if not (send if sending else forward):
+                    raise Denied('邮箱别名未启用该方向的投递')
+                return to
+        return address
+
+    source = '' if incoming else resolve(origin, True)
+    destinations = [resolve(r) if domain(r) in domains else r for r in addresses]
+    cc = rows('SELECT 规则名称,监管对象类型,监管对象id,监管邮箱,监管类型,是否显示抄送 '
+              'FROM 强制抄送规则 WHERE 状态=1 ORDER BY id')
+    copies = {x.strip().lower() for rule in cc for x in rule[3].split(',') if x.strip()}
+    accounts = {address: (n, did, members) for n, address, did, members in rows(
+        'SELECT id,address,domain_id,groups FROM delivery_accounts WHERE address=ANY(%s)',
+        (mapping([source, *destinations, *copies]),))}
+
+    def account(address):
+        return accounts.get(address.lower()) or accounts.get(base(address))
+
+    local = account(source) if not incoming else None
+    if not incoming and (not local or login is not None and login.lower() != source):
+        raise Denied('发件人和登录邮箱不匹配')
+    receiving = {account(r)[0]: account(r) for r in destinations if account(r) and domain(r) in domains}
+    for name, kind, obj, mailboxes, direction, visible in cc:
+        send_match = direction in ('发送', '双向') and applicable(kind, obj, local)
+        recv_match = direction in ('接收', '双向') and any(
+            applicable(kind, obj, a) for a in receiving.values())
+        if not send_match and not recv_match:
+            continue
+        for x in mailboxes.split(','):
+            addr = x.strip().lower()
+            if addr not in accounts or domain(addr) not in domains:
+                raise Denied('强制抄送仅支持已启用的本地邮箱')
+            if addr in (source, origin):
+                continue
+            route.copies.add(addr)
+            if visible:
+                route.visible.add(addr)
+
+    domain_rules = rows('SELECT r.规则名称,r.应用对象类型,r.应用对象id,r.控制方向,r.控制模式,'
+                        'ARRAY(SELECT lower(域名) FROM 域名列表 WHERE 规则id=r.id) '
+                        'FROM 域名控制规则 r WHERE r.状态=1')
+    isolation = rows('SELECT 规则名称,源用户组id,目标用户组id,隔离方向 FROM 用户组隔离规则 WHERE 状态=1')
+    address_rules = rows('SELECT r.规则名称,r.应用对象类型,r.应用对象id,r.控制方向,r.控制模式,'
+                         'ARRAY(SELECT lower(邮箱地址) FROM 邮箱账号列表 WHERE 规则id=r.id) '
+                         'FROM 邮箱账号黑白名单规则 r WHERE r.状态=1')
+
+    def check_direction(owner, direction, peers):
+        if owner is None:
+            return
+        for remote in set(peers):
+            if not remote:
+                continue
+            for name, kind, obj, side, mode, values in domain_rules:
+                if side not in (direction, '双向') or not applicable(kind, obj, owner):
+                    continue
+                hit = any(matches(v, domain(remote)) for v in values)
+                if hit == (mode == '黑名单'):
+                    raise Denied('域名控制 · ' + name)
+            for name, kind, obj, side, mode, values in address_rules:
+                if side not in (direction, '双向') or not applies_to_address(kind, obj, owner):
+                    continue
+                hit = remote.lower() in values or base(remote) in values
+                if hit == (mode == '黑名单') and name not in route.restricted:
+                    route.restricted.append(name)
+
+    check_direction(local, '发送', [recipient])
+    for original, dest in [*zip(addresses, destinations), *((c, c) for c in sorted(route.copies))]:
+        is_local = domain(dest) in domains
+        if not is_local:
+            if incoming or not PUBLIC or domain(dest) in hosted or groups:
+                raise Denied('禁止中继或向外部组成员转发')
+            grants = rows('SELECT 应用对象类型,应用对象id,权限类型 FROM 域外发送权限 '
+                          'WHERE 状态=1 ORDER BY COALESCE(优先级,0) DESC,(权限类型=\'禁止\') DESC,id')
+            choice = next((rule for kind, obj, rule in grants if applicable(kind, obj, local)), None)
+            if choice != '允许':
+                raise Denied('未取得域外发送权限')
+            name = domain(origin)
+            if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', name):
+                raise Denied('签名域名不可用')
+            if not (Path('/etc/opendkim/keys') / name / 'default.private').is_file():
+                raise Denied('缺少发件域的 DKIM 密钥')
+            route.external = True
+        remote = account(dest) if is_local else None
+        if is_local and not remote:
+            raise Denied('收件邮箱不存在或已停用')
+        check_direction(local, '发送', [original, dest])
+        check_direction(remote, '接收', [origin, source])
+        if local and remote:
+            for name, a, b, side in isolation:
+                if (a in local[2] and b in remote[2]) or (
+                        side == '双向' and b in local[2] and a in remote[2]):
+                    raise Denied('用户组隔离 · ' + name)
+        if dest not in route.recipients:
+            route.recipients.append(dest)
+    if include_reviews and local:
+        for name, kind, obj, auditor, hours, expired in rows(
+                'SELECT 规则名称,应用对象类型,应用对象id,审核人邮箱,审核超时小时,超时处理 '
+                'FROM 邮件审核规则 WHERE 状态=1 ORDER BY id'):
+            if (kind == '全部域外' and route.external) or applicable(kind, obj, local):
+                route.reviews.append(dict(keyword=name, type='review', auditor=auditor, hours=hours, expired=expired))
+    return route
+
+
+def event(cursor, sender, recipient, reason, *, log_id=None, action='策略拒绝', status='拒绝'):
+    cursor.execute('INSERT INTO 邮件审计日志(邮件id,操作类型,操作人,发件人,收件人,触发规则,处理结果,风险级别) '
+                   'VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',
+                   (str(log_id) if log_id else None, action, '邮件服务', sender[:255], recipient,
+                    reason[:255], status, '正常' if status == '通过' else '高'))
+
+
+def scanner_ready():
+    """Fail closed even when the antivirus worker is absent at DNS lookup time."""
+    try:
+        with socket.create_connection(('clamav', 3310), timeout=3) as service:
+            service.sendall(b'zPING\0')
+            return service.recv(5, socket.MSG_WAITALL) == b'PONG\0'
+    except OSError:
+        return False
+
+
+def rcpt(request):
+    sender, dest = request.get('sender', ''), request.get('recipient', '')
+    login = request.get('sasl_username', '')
+    incoming = request.get('policy_context') == 'inbound'
+    if not login and not incoming:
+        return '530 5.7.0 Authentication required'
+    with connect() as db, db.cursor() as cursor:
+        try:
+            plan(cursor, sender, dest, incoming, None if incoming else login, include_reviews=False)
+        except Denied as err:
+            if login:  # avoid unbounded log writes from anonymous internet peers
+                event(cursor, sender, dest, str(err))
+            return '550 5.7.1 Delivery prohibited by domain or account policy'
+    if PUBLIC and not scanner_ready():
+        return '451 4.7.1 Antivirus temporarily unavailable'
+    return 'DUNNO'
+
+
+def serve():
+    # Postfix delegates one RCPT decision at a time over a private Unix socket.
+    request = {}
+    for raw in sys.stdin.buffer:
+        if raw.strip():
+            key, _, value = raw.rstrip(b'\r\n').partition(b'=')
+            request[key.decode('ascii', 'ignore')] = value.decode('utf-8', 'replace')
+            continue
+        try:
+            result = rcpt(request)
+        except Exception as exc:
+            print('Policy temporarily unavailable:', type(exc).__name__, file=sys.stderr, flush=True)
+            result = '451 4.3.0 Temporary policy failure'
+        print('action=' + result + '\n', flush=True)
+        request = {}
+
+
+if __name__ == '__main__':
+    serve()
+
+
+========== deploy/mail/public.cf ==========
+
+# Internet MX. Never offer AUTH or grant relay to these clients.
+smtp inet n - n - - smtpd
+  -o syslog_name=postfix/mx
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_tls_security_level=may
+  -o smtpd_tls_cert_file=/run/public-tls/fullchain.pem
+  -o smtpd_tls_key_file=/run/public-tls/privkey.pem
+  -o smtpd_sender_restrictions=reject_non_fqdn_sender
+  -o smtpd_relay_restrictions=reject_unauth_destination
+  -o smtpd_policy_service_policy_context=inbound
+  -o { smtpd_recipient_restrictions = reject_non_fqdn_recipient, reject_unlisted_recipient, check_policy_service unix:private/mailpolicy, permit }
+  -o content_filter=mailin:dummy
+  -o receive_override_options=no_address_mappings
+mailin unix - n n - 10 pipe
+  flags=Rq user=vmail null_sender=<> argv=/usr/bin/python3 /usr/local/bin/mail_hook.py inbound ${sender} ${recipient}
+
+
+========== deploy/mail/public.sh ==========
+
+#!/bin/sh
+# The base image has no listener on 25. Start it only after the checks below.
+set -eu
+test "$MAIL_SCAN" = 1 || { echo 'Public SMTP requires the scanner.' >&2; exit 1; }
+/bin/sh /opt/mail/verify-tls.sh
+postconf -e "myhostname = $MAIL_FQDN" \
+    'default_transport = smtp' 'smtp_tls_security_level = may' \
+    'smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt' \
+    'smtpd_relay_restrictions = permit_sasl_authenticated, reject_unauth_destination' \
+    'mailin_destination_recipient_limit = 1' 'relay_domains =' \
+    'disable_vrfy_command = yes' 'smtpd_helo_required = yes' \
+    'smtpd_client_connection_count_limit = 20' 'smtpd_client_connection_rate_limit = 120'
+postconf -F 'smtp/unix/chroot=n'
+cat /opt/mail/public.cf >> /etc/postfix/master.cf
+touch /run/mail-public
+
 
 ========== deploy/mail/services.cf ==========
 
-# 原始收件地址先经邮件钩子，再由重新注入端口展开别名和分发组。
+# Each envelope recipient is checked and expanded in the mail filter.
 submission inet n - n - - smtpd
   -o syslog_name=postfix/submission
   -o content_filter=mailhook:dummy
   -o receive_override_options=no_address_mappings
 mailhook unix - n n - 10 pipe
   flags=Rq user=vmail null_sender=<> argv=/usr/bin/python3 /usr/local/bin/mail_hook.py smtp ${sender} ${recipient}
-# 仅用于本机过滤器和同一内部网络的审核服务，不得映射至宿主机。
-10026 inet n - n - - smtpd
+mailpolicy unix - n n - 24 spawn
+  user=vmail argv=/usr/bin/python3 /opt/mail/policy.py
+# No network entry point for reinjection. The approval API uses a private Unix socket.
+127.0.0.1:10026 inet n - n - - smtpd
   -o content_filter=
   -o smtpd_sasl_auth_enable=no
   -o smtpd_tls_security_level=none
   -o smtpd_sender_restrictions=
-  -o smtpd_recipient_restrictions=reject_unlisted_recipient,reject_unauth_destination
+  -o smtpd_milters=
+  -o receive_override_options=no_address_mappings,no_milters
+  -o smtpd_relay_restrictions=permit_mynetworks,reject
+  -o smtpd_recipient_restrictions=reject_unlisted_recipient,permit_mynetworks,reject
 
 
 ========== deploy/mail/supervisor.conf ==========
@@ -293,6 +904,122 @@ autorestart=true
 stopasgroup=true
 killasgroup=true
 stderr_logfile=/var/log/postfix-start.log
+
+[program:review-delivery]
+command=/usr/bin/python3 /opt/mail/delivery.py review
+user=vmail
+priority=15
+autorestart=true
+stopasgroup=true
+killasgroup=true
+stderr_logfile=/var/log/review-delivery.err
+stderr_logfile_maxbytes=1MB
+
+
+========== deploy/mail/verify-tls.sh ==========
+
+#!/bin/sh
+set -eu
+python3 - "$MAIL_FQDN" <<'PY'
+import re, sys
+name = sys.argv[1]
+if len(name) > 253 or '.' not in name or not all(
+    re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in name.split('.')
+):
+    sys.exit('Set MAIL_FQDN to a lowercase mail host name.')
+PY
+cert=/run/public-tls/fullchain.pem
+key=/run/public-tls/privkey.pem
+test -s "$cert" && test -s "$key" || { echo 'Missing fullchain.pem or privkey.pem.' >&2; exit 1; }
+openssl verify -purpose sslserver -verify_hostname "$MAIL_FQDN" -untrusted "$cert" "$cert"
+openssl x509 -in "$cert" -noout -checkend 86400
+cert_pub=$(openssl x509 -in "$cert" -noout -pubkey)
+key_pub=$(openssl pkey -in "$key" -passin pass: -pubout)
+test "$cert_pub" = "$key_pub" || { echo 'TLS key mismatch.' >&2; exit 1; }
+
+
+========== deploy/mail/verify_dns.py ==========
+
+"""Print or check an MX zone using the same resolver as outbound SMTP."""
+import ipaddress
+import os
+from pathlib import Path
+import re
+import sys
+
+import dns.resolver
+
+
+def lookup(name, kind):
+    try:
+        answers = dns.resolver.resolve(name.rstrip('.') + '.', kind, lifetime=7)
+        if kind == 'TXT':
+            return [b''.join(rr.strings).decode('ascii', errors='replace') for rr in answers]
+        if kind == 'MX':
+            return [str(rr.exchange).rstrip('.').lower() for rr in answers]
+        return [str(rr).rstrip('.').lower() for rr in answers]
+    except (dns.exception.DNSException, OSError) as err:
+        print(f'{name} {kind}: {type(err).__name__}')
+        return []
+
+
+def main():
+    domain = os.environ['MAIL_DOMAIN']
+    host = os.environ['MAIL_FQDN']
+    address = ipaddress.IPv4Address(os.environ['MAIL_PUBLIC_IP'])
+    if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', domain) or not host.endswith('.' + domain):
+        sys.exit('Invalid mail domain or MX host.')
+    directory = Path('/etc/opendkim/keys') / domain
+    if not (directory / 'default.private').is_file() or not (directory / 'default.txt').is_file():
+        sys.exit('No DKIM key for this domain. Check the domain in the administration panel.')
+    txt = (directory / 'default.txt').read_text(encoding='ascii')
+    record = ''.join(re.findall(r'"([^"]+)"', txt))
+    if not record.startswith('v=DKIM1; k=rsa; p='):
+        sys.exit('Invalid DKIM public record.')
+    selector = 'default._domainkey.' + domain
+    policy = '_dmarc.' + domain
+    key = ' '.join('"' + record[i:i+220] + '"' for i in range(0, len(record), 220))
+    print(f'\n{host}. IN A {address}\n{domain}. IN MX 10 {host}.')
+    print(f'{domain}. IN TXT "v=spf1 mx a ip4:{address} ~all"')
+    print(f'{selector}. IN TXT ( {key} )')
+    print(f'{policy}. IN TXT "v=DMARC1; p=quarantine"')
+    print(f'; Request from IP provider: {address.reverse_pointer}. IN PTR {host}.\n')
+    if '--print' in sys.argv:
+        return
+    a = lookup(host, 'A')
+    mx = lookup(domain, 'MX')
+    ptr = lookup(address.reverse_pointer, 'PTR')
+    spf = [v.lower().split() for v in lookup(domain, 'TXT') if v.lower().startswith('v=spf1 ')]
+    dkim = [v for v in lookup(selector, 'TXT') if 'p=' in v]
+    dmarc = [v for v in lookup(policy, 'TXT') if v.lower().startswith('v=dmarc1;')]
+    # Conservative check for the direct-sending setup generated above.
+    # More complex SPF mechanisms need a review by the domain administrator.
+    authorized = False
+    if len(spf) == 1:
+        for mechanism in spf[0][1:]:
+            if mechanism.lstrip('+-~?') == 'all':
+                break
+            if mechanism.lstrip('+') == 'mx' and host in mx and str(address) in a:
+                authorized = True
+            if mechanism.lstrip('+').startswith('ip4:'):
+                try:
+                    authorized |= address in ipaddress.IPv4Network(mechanism.split(':', 1)[1], strict=False)
+                except ValueError:
+                    pass
+    checks = {
+        'A': str(address) in a, 'MX': host in mx, 'PTR': host in ptr,
+        'SPF (direct MX or ip4)': authorized,
+        'DKIM (default)': len(dkim) == 1 and ''.join(record.split()) == ''.join(dkim[0].split()),
+        'DMARC': len(dmarc) == 1 and bool(re.search(r';\s*p=(none|quarantine|reject)\s*(;|$)', dmarc[0], re.I)),
+    }
+    for name, passed in checks.items():
+        print(('OK     ' if passed else 'CHECK  ') + name)
+    if not all(checks.values()):
+        sys.exit('Publish or correct the records above, allow for DNS propagation, then run the same command again.')
+
+
+if __name__ == '__main__':
+    main()
 
 
 ========== deploy/mail_hook.py ==========
@@ -315,7 +1042,6 @@ import json
 from email.parser import BytesParser
 from email.utils import getaddresses
 import base64
-import smtplib
 import re
 from email.policy import default
 import psycopg2
@@ -324,6 +1050,10 @@ import socket
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+sys.path.insert(0, '/opt/mail')
+from policy import Denied, event, plan
+from delivery import deliver, Unconfirmed
 
 
 def report_pipe_error(message):
@@ -338,7 +1068,7 @@ logging.raiseExceptions = False
 debug_logger = logging.getLogger('mail_hook_debug')
 debug_logger.propagate = False
 try:
-    DEBUG_LOG_FILE = '/var/spool/postfix/mail_hook_logs/debug.log'
+    DEBUG_LOG_FILE = os.environ.get('MAIL_LOG_FILE', '/var/spool/postfix/mail_hook_logs/debug.log')
     debug_logger.setLevel(logging.WARNING)
     handler = RotatingFileHandler(DEBUG_LOG_FILE, maxBytes=10*1024*1024, backupCount=3)
     handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
@@ -388,7 +1118,8 @@ def get_attachments_info(msg):
         if not is_attachment:
             continue
 
-        if filename:
+        if is_attachment:
+            filename = filename or 'attachment.bin'
             attachment_count += 1
             # 获取文件扩展名和类型
             file_ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
@@ -436,6 +1167,8 @@ def extract_email_info(raw_email, direction="发送"):
     msg = BytesParser(policy=default).parsebytes(raw_email)
     try:
         archived = raw_email.decode('utf-8')
+        if '\x00' in archived or archived.startswith('!mail-system-base64!\n'):
+            archived = '!mail-system-base64!\n' + base64.b64encode(raw_email).decode('ascii')
     except UnicodeDecodeError:
         archived = '!mail-system-base64!\n' + base64.b64encode(raw_email).decode('ascii')
 
@@ -484,7 +1217,8 @@ def extract_email_info(raw_email, direction="发送"):
     }
 
     debug_logger.debug(f"[邮件解析] 返回email_info, 附件列表字段: {result['附件列表']}")
-    return result
+    return {k: v.replace('\x00', '\ufffd').replace('\\u0000', '\\ufffd') if isinstance(v, str) and k != '邮件原始内容' else v
+            for k, v in result.items()}
 
 def get_account_id(email_address):
     """根据邮箱地址获取账号ID"""
@@ -551,7 +1285,7 @@ def check_sensitive_words(text):
         cursor.close()
         conn.close()
 
-def check_attachment_filters(attachments_info, attachment_count, total_size):
+def check_attachment_filters(attachments_info, attachment_count, total_size, raw=None):
     """
     检查附件是否触发过滤规则
     参数:
@@ -652,9 +1386,40 @@ def check_attachment_filters(attachments_info, attachment_count, total_size):
                     if not max_action or actions.get(action, 0) > actions.get(max_action, 0):
                         max_action = action
 
-            except Exception as e:
-                debug_logger.debug(f"[附件过滤] 规则检查失败 ({rule_name}): {e}")
-                continue
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError('附件过滤条件无效') from exc
+
+        # The separate /attachment-rules API uses extension lists, size in MiB,
+        # item count, or a literal in a decoded text attachment.
+        cursor.execute('SELECT 规则名称,规则类型,规则条件,处理动作 FROM 附件规则 WHERE 状态=1 ORDER BY id')
+        texts = None
+        for name, kind, value, action in cursor.fetchall():
+            if kind == '文件类型':
+                exts = {ext.strip().lstrip('.').lower() for ext in value.split(',')}
+                matched = any(a.get('文件扩展名', '').lower() in exts for a in attachments_info)
+            elif kind in ('文件大小', '附件数量'):
+                threshold = int(value.strip())
+                matched = total_size > threshold * 1024 * 1024 if kind == '文件大小' else attachment_count > threshold
+            elif kind == '内容检测':
+                if texts is None:
+                    texts = []
+                    for part in BytesParser(policy=default).parsebytes(raw or b'').walk():
+                        if part.get_content_maintype() == 'text' and (part.is_attachment() or part.get_filename()):
+                            payload = part.get_payload(decode=True) or b''
+                            try:
+                                texts.append(payload.decode(part.get_content_charset() or 'utf-8', errors='replace'))
+                            except LookupError:
+                                texts.append(payload.decode('utf-8', errors='replace'))
+                matched = any(value in text for text in texts)
+            else:
+                raise ValueError('Unknown attachment rule')
+            if matched:
+                risk = '低' if action == '告警' else '高'
+                matched_rules.append(dict(keyword=name, risk_level=risk, action=action, detail=kind))
+                if risk_levels[risk] > risk_levels[max_risk_level]:
+                    max_risk_level = risk
+                if actions[action] > actions.get(max_action, 0):
+                    max_action = action
 
         debug_logger.debug(f"[附件过滤] 检测完成: 风险={max_risk_level}, 动作={max_action}, 匹配数={len(matched_rules)}")
         return max_risk_level, matched_rules, max_action
@@ -703,7 +1468,7 @@ def create_audit_record(cursor, mail_id, matched_words, risk_level, action, emai
     # 构建触发原因（区分敏感词和附件过滤）
     trigger_parts = []
     for rule in matched_words:
-        category = {'blackwhitelist': '邮箱黑白名单', 'group': '分发组审核'}.get(
+        category = {'blackwhitelist': '邮箱黑白名单', 'group': '分发组审核', 'review': '邮件审核规则', 'scan': '邮件隔离'}.get(
             rule.get('type'), '附件过滤' if rule.get('detail') else '敏感词')
         trigger_parts.append(f"{category}: {rule['keyword']}" + (f"({rule['detail']})" if rule.get('detail') else ''))
     trigger_reason = '检测到 ' + '；'.join(trigger_parts) if trigger_parts else '未知触发原因'
@@ -711,9 +1476,17 @@ def create_audit_record(cursor, mail_id, matched_words, risk_level, action, emai
     # 获取默认审核人(可以配置为管理员邮箱)
     default_auditor = next((r['auditor'] for r in matched_words if r.get('auditor')), "admin@" + os.environ.get("MAIL_DOMAIN", "localhost"))
 
-    # 计算超时时间(24小时后)
-    import datetime
-    timeout = datetime.datetime.now() + datetime.timedelta(hours=24)
+    # Never auto-release a message with an independent hold (content, address or group).
+    timed = [r for r in matched_words if r.get('type') == 'review']
+    hours = min((max(1, min(8760, r.get('hours') or 24)) for r in timed), default=24)
+    on_expire = None
+    if timed and held:
+        if any(r.get('expired') == '自动拒绝' for r in timed):
+            on_expire = '自动拒绝'
+        elif len(timed) == len(matched_words) and all(r.get('expired') == '自动放行' for r in timed):
+            on_expire = '自动放行'
+            hours = max(max(1, min(8760, r.get('hours') or 24)) for r in timed)
+
 
     mail_file_path = None
     if held:
@@ -729,8 +1502,8 @@ def create_audit_record(cursor, mail_id, matched_words, risk_level, action, emai
     sql = """
         INSERT INTO 待审核邮件
         (邮件id, 发件人, 收件人, 抄送, 主题, 正文摘要, 邮件大小,
-         审核人邮箱, 审核状态, 超时时间, 审核意见, 邮件原文路径, 附件信息, 风险级别, 触发规则)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+         审核人邮箱, 审核状态, 超时时间, 审核意见, 邮件原文路径, 附件信息, 风险级别, 触发规则, 到期动作)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW() + %s * INTERVAL '1 hour', %s, %s, %s, %s, %s, %s)
     """
 
     # 构建审核意见(包含触发原因和处理建议)
@@ -765,18 +1538,18 @@ def create_audit_record(cursor, mail_id, matched_words, risk_level, action, emai
         email_info.get('邮件大小', 0),
         default_auditor,  # 审核人邮箱
         "待审核" if held else "已放行",
-        timeout,  # 超时时间
+        hours,  # 超时时间以数据库时区计算
         audit_note,  # 审核意见
         mail_file_path,  # 邮件原文路径
         attachment_info,  # 附件信息（JSON格式）
         risk_level,  # 风险级别
-        trigger_rules_text[:255]  # 触发规则
+        trigger_rules_text[:255], on_expire
     )
 
     cursor.execute(sql, values)
 
 
-def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=None, server_ip=None, raw_email=None, awaiting_smtp=False):
+def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=None, server_ip=None, raw_email=None, awaiting_smtp=False, route=None):
     """保存邮件记录到数据库"""
     if debug_logger:
         debug_logger.info(f"===== save_mail_record 开始 =====")
@@ -836,7 +1609,7 @@ def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=
             attachment_risk, attachment_matched, attachment_action = check_attachment_filters(
                 attachments_list,
                 email_info['附件数量'],
-                total_attachment_size
+                total_attachment_size, raw_email
             )
 
             # 合并附件过滤结果到敏感词检测结果
@@ -856,59 +1629,37 @@ def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=
             else:
                 debug_logger.debug(f"[邮件记录] 未匹配到附件过滤规则")
 
-        if debug_logger:
-            debug_logger.info(f"===== 准备执行黑白名单检查 =====")
-            debug_logger.info(f"发件人: {email_info['发件人']}")
-            debug_logger.info(f"收件人: {email_info['收件人']}")
-            debug_logger.info(f"方向: {direction}")
-
-        debug_logger.debug(f"[邮件记录] ===== 开始黑白名单检查 =====")
-        debug_logger.debug(f"[邮件记录] 发件人: {email_info['发件人']}")
-        debug_logger.debug(f"[邮件记录] 收件人: {email_info['收件人']}")
-        debug_logger.debug(f"[邮件记录] 方向: {direction}")
-        debug_logger.debug(f"[邮件记录] 准备调用黑白名单检查")
-        is_blocked_by_bw, bw_reason, bw_rule_name = check_blackwhitelist_rules(
-            email_info['发件人'],
-            email_info['收件人'],
-            direction
-        )
-        if debug_logger:
-            debug_logger.info(f"===== 黑白名单检查完成 =====")
-            debug_logger.info(f"拦截结果: {is_blocked_by_bw}")
-            debug_logger.info(f"拦截原因: {bw_reason}")
-            debug_logger.info(f"规则名称: {bw_rule_name}")
-
-        debug_logger.debug(f"[邮件记录] ===== 黑白名单检查完成 =====")
-        debug_logger.debug(f"[黑白名单检查] 检查结果: 拦截={is_blocked_by_bw}, 规则={bw_rule_name}")
-        if is_blocked_by_bw:
-            matched_words.append({
-                'keyword': bw_rule_name,
-                'risk_level': '高',
-                'action': '拦截',
-                'detail': bw_reason,
-                'type': 'blackwhitelist'
-            })
-            risk_levels = {'无': 0, '低': 1, '中': 2, '高': 3, '严重': 4}
-            if risk_levels.get('高', 0) > risk_levels.get(risk_level, 0):
+        if route is not None:
+            blocked = route.restricted
+            reviews = route.reviews
+        else:
+            hit, _, name = check_blackwhitelist_rules(email_info['发件人'], email_info['收件人'], direction)
+            blocked = [name] if hit else []
+            reviews = []
+        if blocked:
+            matched_words.extend(dict(keyword=name, type='blackwhitelist',
+                                      risk_level='高', action='拦截') for name in blocked)
+            if risk_level != '严重':
                 risk_level = '高'
             max_action = '拦截'
-
-        # Postfix 按单个信封收件人调用钩子，审核通过后才展开分发组。
-        group = None
-        if awaiting_smtp:
-            recipient = re.sub(r'\+[^@]*@', '@', email_info['收件人'], count=1)
-            cursor.execute("SELECT 组邮箱, 管理员邮箱 FROM 邮件分发组 WHERE 组邮箱=%s "
-                           "AND 状态=1 AND 投递启用=1 AND 需要审核=1", (recipient,))
-            group = cursor.fetchone()
-        if group is not None:
-            matched_words.append({'keyword': group[0],
-                                  'type': 'group', 'auditor': group[1]})
+        if reviews:
+            matched_words.extend(reviews)
             if max_action != '拦截':
                 max_action = '审核'
             if risk_level == '无':
                 risk_level = '低'
+        # Rspamd marks suspicious mail (including DMARC quarantine)
+        # before the mail filter. This flag can only add a hold, never waive one.
+        if raw_email and Path('/run/mail-public').exists():
+            headers = BytesParser(policy=default).parsebytes(raw_email, headersonly=True)
+            if any(str(v).strip().lower() == 'yes' for v in headers.get_all('X-Spam', [])):
+                matched_words.append(dict(keyword='Rspamd 隔离标记', type='scan', risk_level='高', action='审核'))
+                if risk_level != '严重':
+                    risk_level = '高'
+                if max_action != '拦截':
+                    max_action = '审核'
         # 附件规则的处理动作已并入 max_action。告警只记审查记录，不扣留邮件。
-        should_block = bool(is_blocked_by_bw or max_action in ('审核', '拦截'))
+        should_block = max_action in ('审核', '拦截')
         send_status = '待发送' if should_block or awaiting_smtp else '成功'
 
         # 插入邮件记录
@@ -994,37 +1745,43 @@ def finish_smtp_record(record_id, error=None):
 
 def main_smtp_hook():
     record_id = None
+    incoming = sys.argv[1] == 'inbound'
+    direction = '接收' if incoming else '发送'
     raw_email = sys.stdin.buffer.read()
     try:
-        email_info = extract_email_info(raw_email)
+        email_info = extract_email_info(raw_email, direction)
         sender, recipients = smtp_envelope(email_info, sys.argv[2:])
-        email_info['发件人'] = sender
-        email_info['收件人'] = ','.join(recipients)
-        record_id, held, _ = save_mail_record(email_info, protocol="SMTP", client_ip=os.environ.get('CLIENT_ADDRESS'),
-                                           raw_email=raw_email, awaiting_smtp=True)
+        if len(recipients) != 1:
+            raise ValueError('每次投递必须对应一个信封收件人')
+        dest = recipients[0]
+        email_info['发件人'], email_info['收件人'] = sender, dest
+        with get_db() as db, db.cursor() as cursor:
+            try:
+                route = plan(cursor, sender, dest, incoming)
+            except Denied as err:
+                # Policy changed after RCPT. Preserve an audit entry without
+                # generating backscatter to an unverified Internet sender.
+                event(cursor, sender, dest, str(err))
+                return
+        record_id, held, _ = save_mail_record(
+            email_info, direction=direction, protocol='SMTP', client_ip=os.environ.get('CLIENT_ADDRESS'),
+            raw_email=raw_email, awaiting_smtp=True, route=route)
         if held:
             return
-        # Submit one DATA transaction after *all* RCPT commands succeed.
-        # This keeps a multi-recipient retry from duplicating partial delivery.
-        smtp = smtplib.SMTP('127.0.0.1', 10026, timeout=30)
         try:
-            smtp.ehlo_or_helo_if_needed()
-            code, reply = smtp.mail(sender)
-            if not 200 <= code < 300:
-                raise smtplib.SMTPResponseException(code, reply)
-            for recipient in recipients:
-                code, reply = smtp.rcpt(recipient)
-                if not 200 <= code < 300:
-                    raise smtplib.SMTPResponseException(code, reply)
-            code, reply = smtp.data(re.sub(br'\r?\n', b'\r\n', raw_email))
-            if not 200 <= code < 300:
-                raise smtplib.SMTPResponseException(code, reply)
-        finally:
-            smtp.close()
+            deliver(sender, route, raw_email, record_id)
+        except (Denied, Unconfirmed) as err:
+            reason = str(err) if isinstance(err, Denied) else '未收到队列确认，请人工核对'
+            finish_smtp_record(record_id, reason)
+            if isinstance(err, Denied):
+                with get_db() as db, db.cursor() as cursor:
+                    event(cursor, sender, dest, reason, log_id=record_id)
+            return
     except Exception as exc:
         if record_id is not None:
-            finish_smtp_record(record_id, exc)
-        report_pipe_error(f"邮件处理失败: {exc}")
+            finish_smtp_record(record_id, type(exc).__name__)
+        debug_logger.exception("投递失败，等待 Postfix 重试")
+        report_pipe_error(f"Temporary delivery failure ({type(exc).__name__})")
         sys.exit(75)
     finish_smtp_record(record_id)
 
@@ -1065,12 +1822,35 @@ def main_delivery_hook():
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "delivery"
-    if mode == "smtp":
+    if mode in ("smtp", "inbound"):
         main_smtp_hook()
     elif mode == "delivery":
         main_delivery_hook()
     else:
-        sys.exit("Usage: mail_hook.py [smtp|delivery]")
+        sys.exit("Usage: mail_hook.py [smtp|inbound|delivery]")
+
+
+========== deploy/postgres/delivery.sql ==========
+
+-- The mail role owns these tables. Run at bootstrap for new and existing volumes.
+CREATE OR REPLACE VIEW delivery_accounts AS
+ SELECT a.id, m.address, d.id AS domain_id,
+        ARRAY(SELECT g.id FROM 用户组成员 gm JOIN 用户组对象 g ON g.id=gm.用户组id
+              WHERE gm.邮箱账号id=a.id AND g.状态=1 ORDER BY g.id) AS groups
+ FROM 邮箱账号凭证 a
+ JOIN active_mailboxes m ON m.address=lower(a.邮箱地址)
+ JOIN 企业域名 d ON lower(d.域名)=split_part(m.address,'@',2);
+
+GRANT SELECT ON delivery_accounts, mail_domains, mail_groups, mail_aliases,
+    域名控制规则, 域名列表, 用户组隔离规则, 域外发送权限, 强制抄送规则,
+    附件规则, 邮件审核规则 TO mailhook;
+GRANT SELECT (id, 邮件id, 操作类型, 发件人, 收件人), INSERT ON 邮件审计日志 TO mailhook;
+
+-- Only a hold created by an explicit timed review rule may expire automatically.
+ALTER TABLE 待审核邮件 ADD COLUMN IF NOT EXISTS 到期动作 text
+    CHECK (到期动作 IN ('自动放行','自动拒绝'));
+CREATE INDEX IF NOT EXISTS 待审核邮件_定时处理 ON 待审核邮件 (超时时间)
+    WHERE 到期动作 IS NOT NULL AND 审核状态='待审核';
 
 
 ========== deploy/postgres/init.sh ==========
@@ -1079,7 +1859,9 @@ if __name__ == "__main__":
 set -eu
 export APP_KEY="$(cat /run/keys/app)" WEB_KEY="$(cat /run/keys/web)"
 export ROUTER_KEY="$(cat /run/keys/router)" HOOK_KEY="$(cat /run/keys/hook)"
-psql -X -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
+native=false
+if [ "${MAIL_ENGINE:-}" = stalwart ]; then native=true; fi
+psql -X -v native="$native" -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
 \getenv app_key APP_KEY
 \getenv web_key WEB_KEY
 \getenv router_key ROUTER_KEY
@@ -1091,6 +1873,11 @@ CREATE ROLE mailrouter LOGIN PASSWORD :'router_key';
 CREATE ROLE mailhook LOGIN PASSWORD :'hook_key';
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT CREATE ON SCHEMA public TO mail;
+\if :native
+-- Native mail data and authentication use different schemas in this instance.
+CREATE SCHEMA mailstore AUTHORIZATION mailrouter;
+ALTER ROLE mailrouter IN DATABASE mail SET search_path = mailstore, public;
+\endif
 SET ROLE mail;
 -- 使用与运行镜像同版本的 Webmail 表结构，不发布外部软件的源文件。
 \i /opt/mail/roundcube.sql
@@ -1919,6 +2706,122 @@ GRANT INSERT ON 邮箱登录日志 TO mailhook;
 SELECT setval(pg_get_serial_sequence('系统设置','id'), 1);
 
 
+========== deploy/public.py ==========
+
+"""One-command deployment of a dedicated Internet MX with DNS and TLS checks."""
+import argparse
+import ipaddress
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('domain', help='Hosted domain, e.g. example.org')
+    parser.add_argument('ip', type=ipaddress.IPv4Address, help='Public sending and receiving IPv4')
+    parser.add_argument('tls', type=Path, help='Dedicated directory with fullchain.pem and privkey.pem')
+    parser.add_argument('--host', help='MX hostname, default mail.<domain>')
+    parser.add_argument('--bind', type=ipaddress.IPv4Address, help='Specific local IPv4 if behind a NAT')
+    parser.add_argument('--sender', help='Create this local part with permission to send externally on a NEW installation')
+    parser.add_argument('--prepare', action='store_true', help='Prepare keys and print DNS only. Publish no SMTP port.')
+    parser.add_argument('--engine', choices=['postfix', 'stalwart'], default='postfix')
+    parser.add_argument('--project', help='Dedicated deployment name, defaults to a new project per engine')
+    parser.add_argument('--admin-port', type=int, default=24183)
+    parser.add_argument('--webmail-port', type=int, default=28098)
+    args = parser.parse_args()
+    native = args.engine == 'stalwart'
+    if not args.project:
+        args.project = 'enterprise-mail-public-stalwart' if native else 'enterprise-mail-public'
+    domain = args.domain.lower().rstrip('.')
+    host = (args.host or 'mail.' + domain).lower().rstrip('.')
+    bind = args.bind or args.ip
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,53}', args.project):
+        parser.error('Invalid Compose project name.')
+    if not (args.ip.is_global and not args.ip.is_multicast):
+        parser.error('Use your real public IPv4. For private LAN mail, use compose.lan.yml.')
+    if bind.is_unspecified or bind.is_multicast or bind.is_loopback or bind.is_link_local:
+        parser.error('Bind port 25 to a specific server interface.')
+    if (len(host) > 253 or not host.endswith('.' + domain) or '.' not in domain or
+            not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', s) for s in host.split('.'))):
+        parser.error('Invalid domain or mail host. Use lowercase ASCII or punycode.')
+    if args.sender and (not re.fullmatch('[a-z0-9][a-z0-9_.-]{0,63}', args.sender) or
+                        args.sender.endswith('.') or '..' in args.sender):
+        parser.error('Pass only the lowercase local part, e.g. --sender postmaster')
+    if not (0 < args.admin_port <= 65535 and 0 < args.webmail_port <= 65535 and
+            args.admin_port != args.webmail_port):
+        parser.error('Choose two distinct TCP ports.')
+    tls = args.tls.resolve()
+    if not tls.is_dir() or any(c in tls.as_posix() for c in "'$\n\r"):
+        parser.error('Use an existing dedicated TLS directory without quotes, newlines or dollar signs.')
+    for f in ('fullchain.pem', 'privkey.pem'):
+        if not args.prepare and (not (tls / f).is_file() or not (tls / f).resolve().is_relative_to(tls)):
+            parser.error(f'Copy {f} into the TLS directory, including the full certificate chain.')
+    values = dict(RUST_MAIL_PROJECT=args.project, MAIL_DOMAIN=domain, MAIL_FQDN=host,
+                  MAIL_PUBLIC_IP=str(args.ip), MAIL_BIND_IP=str(bind), MAIL_TLS_DIR=tls.as_posix(),
+                  MAIL_INITIAL_SENDER=f'{args.sender}@{domain}' if args.sender else '',
+                  RUST_MAIL_PORT=str(args.admin_port), RUST_WEBMAIL_PORT=str(args.webmail_port))
+    if native:
+        values.update(RUST_NATIVE_PROJECT=args.project, STALWART_DOMAIN=domain,
+                      RUST_NATIVE_PORT=str(args.admin_port), RUST_NATIVE_WEBMAIL_PORT=str(args.webmail_port))
+    cfg = ROOT / '.local' / (args.project + '.env')
+    cfg.parent.mkdir(mode=0o700, exist_ok=True)
+    settings = ''.join(f"{k}='{v}'\n" for k, v in values.items())
+    if not cfg.exists():
+        for cmd in (['docker', 'ps', '-aq'], ['docker', 'volume', 'ls', '-q']):
+            used = subprocess.check_output([*cmd, '--filter', f'label=com.docker.compose.project={args.project}'])
+            if used.strip():
+                parser.error('This project already has data. Restore its matching .local file or use a new --project.')
+    if cfg.exists() and cfg.read_text(encoding='utf-8') != settings:
+        parser.error(f'Parameters differ from {cfg.name}. Check the original project, IP and domain first.')
+    cfg.write_text(settings, encoding='utf-8')
+    files = ['-f', 'compose.yml']
+    if native:
+        files += ['-f', 'compose.stalwart.yml']
+    files += ['-f', 'compose.public.yml']
+    base = ['docker', 'compose', '-p', args.project, '--env-file', str(cfg), *files]
+
+    def dc(*cmd):
+        subprocess.run([*base, *cmd], cwd=ROOT, env=dict(os.environ, **values), check=True)
+
+    dc('config', '--quiet')
+    dc('build', 'api', 'postgres', 'mailserver', 'scan')
+    dc('up', '-d', '--no-build', '--wait', '--wait-timeout', '240', 'api')
+    # Compose run does not publish service ports. Check externally managed
+    # prerequisites first, without opening a listener or sending a message.
+    probe = ('run', '--rm', '--no-deps', '-T', '--entrypoint')
+    if args.prepare:
+        dc(*probe, 'python3', 'mailserver', '/opt/mail/verify_dns.py', '--print')
+        print('Publish these DNS records, then repeat without --prepare.')
+        return
+    dc(*probe, '/bin/sh', 'mailserver', '/opt/mail/verify-tls.sh')
+    dc(*probe, 'python3', 'mailserver', '/opt/mail/verify_dns.py')
+    if native:
+        # A fresh container imports a renewed chain before starting its listeners.
+        dc('up', '-d', '--no-build', '--wait', '--wait-timeout', '520', 'scan')
+        dc('up', '-d', '--no-deps', '--no-build', '--force-recreate', '--wait', '--wait-timeout', '220', 'mailserver')
+    dc('up', '-d', '--no-build', '--wait', '--wait-timeout', '520')
+    if not native:
+        dc('exec', '-T', 'mailserver', 'postfix', 'reload')
+    print(f'SMTP {bind}:25 · admin http://127.0.0.1:{args.admin_port} · Webmail http://127.0.0.1:{args.webmail_port}')
+    prefix = f'docker compose -p {args.project} --env-file .local/{cfg.name} ' + ' '.join(files)
+    print(f'Initial admin password: {prefix} exec -T api cat /run/keys/admin')
+    if args.sender:
+        print(f'First-install mailbox {args.sender}@{domain}: {prefix} exec -T api cat /run/keys/first-mail')
+    print('Change initial passwords. Verify inbound and outbound TCP/25 and delivery from an independent mailbox.')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
+
+
 ========== deploy/roundcube.inc.php ==========
 
 <?php
@@ -1970,6 +2873,7 @@ $config['max_message_size'] = '48M';
 // UI SETTINGS
 // ----------------------------------
 $config['language'] = 'zh_CN';
+$config['use_https'] = getenv('MAIL_HTTPS') === '1';
 $config['skin'] = 'elastic';
 $config['display_product_info'] = 1;
 
@@ -1992,6 +2896,580 @@ try {
     // 初次启动时允许使用默认外观。
 }
 unset($_rc_database_password, $mail_db, $brand, $parts, $file);
+
+
+========== deploy/scan/Dockerfile ==========
+
+FROM debian:trixie-slim
+RUN apt-get -o Acquire::Retries=3 update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates rspamd curl && rm -rf /var/lib/apt/lists/* && \
+    install -d -o _rspamd -g _rspamd -m 0750 /run/rspamd /var/log/rspamd /var/lib/rspamd
+COPY local.d/ /etc/rspamd/local.d/
+USER _rspamd
+ENTRYPOINT ["rspamd", "-f"]
+
+
+========== deploy/scan/local.d/actions.conf ==========
+
+# This deployment has no Redis greylist state. A retry would score identically.
+greylist = null;
+
+
+========== deploy/scan/local.d/antivirus.conf ==========
+
+clamav {
+  type = "clamav";
+  servers = "clamav:3310";
+  symbol = "CLAM_VIRUS";
+  action = "reject";
+  scan_mime_parts = false;
+  timeout = 12.0;
+  retransmits = 1;
+}
+
+
+========== deploy/scan/local.d/dkim.conf ==========
+
+check_local = true;
+check_authed = false;
+
+
+========== deploy/scan/local.d/dkim_signing.conf ==========
+
+# Outbound signing occurs after approval and final Cc expansion.
+enabled = false;
+
+
+========== deploy/scan/local.d/dmarc.conf ==========
+
+check_local = true;
+check_authed = false;
+actions {
+  reject = "reject";
+  quarantine = "add header";
+}
+
+
+========== deploy/scan/local.d/force_actions.conf ==========
+
+rules {
+  SCANNER_UNAVAILABLE {
+    action = "soft reject";
+    expression = "CLAM_VIRUS_FAIL";
+    message = "Antivirus temporarily unavailable";
+  }
+  MALWARE_DETECTED {
+    action = "reject";
+    expression = "CLAM_VIRUS";
+    message = "Message failed antivirus policy";
+  }
+}
+
+
+========== deploy/scan/local.d/fuzzy_check.conf ==========
+
+# Do not forward content fingerprints to third-party fuzzy services.
+enabled = false;
+
+
+========== deploy/scan/local.d/logging.inc ==========
+
+type = "console";
+level = "warning";
+
+
+========== deploy/scan/local.d/milter_headers.conf ==========
+
+use = ["authentication-results", "x-spam-status", "spam-header"];
+skip_local = false;
+skip_authenticated = true;
+
+
+========== deploy/scan/local.d/options.inc ==========
+
+max_message = 60M;
+# Allow the ClamAV request and its retry to finish. Never accept a partial scan.
+task_timeout = 35s;
+soft_reject_on_timeout = true;
+dns {
+  timeout = 2s;
+  retransmits = 2;
+}
+
+
+========== deploy/scan/local.d/spf.conf ==========
+
+check_local = true;
+check_authed = false;
+
+
+========== deploy/scan/local.d/worker-controller.inc ==========
+
+bind_socket = "127.0.0.1:11334";
+
+
+========== deploy/scan/local.d/worker-normal.inc ==========
+
+bind_socket = "0.0.0.0:11333";
+count = 2;
+
+
+========== deploy/scan/local.d/worker-proxy.inc ==========
+
+bind_socket = "0.0.0.0:11332";
+milter = yes;
+count = 1;
+
+
+========== deploy/stalwart/Dockerfile ==========
+
+# Keep the upstream Rust protocol server separate from the Postfix image.
+FROM stalwartlabs/stalwart:v1.3.2 AS native-deps
+USER root
+RUN apt-get -o Acquire::Retries=3 update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      python3 python3-psycopg2 python3-dkim python3-dnspython tzdata && rm -rf /var/lib/apt/lists/*
+FROM native-deps AS native
+COPY deploy/mail/policy.py deploy/mail/delivery.py deploy/mail_hook.py /opt/mail/
+COPY deploy/mail/verify-tls.sh deploy/mail/verify_dns.py /opt/mail/
+COPY deploy/stalwart/*.py /opt/mail/
+ENTRYPOINT ["python3", "-u", "/opt/mail/native.py"]
+CMD []
+
+
+========== deploy/stalwart/hook.py ==========
+
+"""Stalwart MTA hook. Only the loopback SMTP service can submit decisions."""
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import sys
+
+from policy import PUBLIC, Denied, Route, connect, event, plan, scanner_ready
+from delivery import deliver, Unconfirmed
+from mail_hook import extract_email_info, save_mail_record, finish_smtp_record
+
+
+def scan(ctx, sender, recipients, raw, login):
+    # A Stalwart DATA hook receives the original message, before milter header
+    # edits are applied. Obtain the verdict before releasing a recipient or copy.
+    if not scanner_ready():
+        raise RuntimeError('Antivirus temporarily unavailable')
+    client = ctx['client']
+    connection = HTTPConnection('scan', 11333, timeout=42)
+    try:
+        connection.putrequest('POST', '/checkv2')
+        connection.putheader('Content-Length', str(len(raw)))
+        connection.putheader('Content-Type', 'application/octet-stream')
+        connection.putheader('IP', client['ip'])
+        for header, value in (('Helo', client.get('helo')), ('Hostname', client.get('ptr')),
+                              ('From', sender or '<>'), ('User', login)):
+            if value:
+                connection.putheader(header, value.encode('utf-8'))
+        for recipient in recipients:
+            connection.putheader('Rcpt', recipient.encode('utf-8'))
+        connection.endheaders(raw)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError('Scanner unavailable')
+        verdict = json.load(response)
+    finally:
+        connection.close()
+    action = verdict['action']
+    symbols = verdict.get('symbols', {})
+    if action in ('soft reject', 'greylist') or 'CLAM_VIRUS_FAIL' in symbols:
+        raise RuntimeError('Scanner deferred delivery')
+    if action == 'reject' or 'CLAM_VIRUS' in symbols:
+        return 'reject'
+    if action in ('add header', 'rewrite subject', 'quarantine'):
+        return 'hold'
+    if action != 'no action':
+        raise RuntimeError('Unknown scanner action')
+    return 'accept'
+
+
+def decide(data):
+    ctx = data['context']
+    login = (ctx.get('sasl') or {}).get('login')
+    incoming = ctx['server']['port'] == 25
+    if not incoming and (not login or ctx['server']['port'] != 587):
+        raise Denied('请使用本域账号登录')
+    env = data['envelope']
+    sender = env['from']['address']
+    recipients = list(dict.fromkeys(dest['address'] for dest in env['to']))
+    if not recipients:
+        raise Denied('缺少收件人')
+    rcpt = ctx['stage'] == 'rcpt'
+    checked = {}
+    with connect() as db, db.cursor() as cursor:
+        for dest in (recipients[-1:] if rcpt else recipients):
+            try:
+                checked[dest] = plan(cursor, sender, dest, incoming=incoming, login=login, include_reviews=not rcpt)
+            except Denied as exc:
+                if login:
+                    event(cursor, sender, dest, str(exc))
+                    db.commit()
+                raise
+    if rcpt:
+        return {'action': 'accept'}
+    if ctx['stage'] != 'data':
+        raise Denied('无效的投递阶段')
+
+    message = data['message']
+    header = ''.join(k + ':' + v for k, v in message['headers'])
+    raw = (header + '\r\n' + message['contents']).encode('utf-8')
+    if PUBLIC:
+        try:
+            verdict = scan(ctx, sender, recipients, raw, login)
+        except Exception as exc:
+            print('Scanner deferred delivery:', type(exc).__name__, file=sys.stderr, flush=True)
+            return {'action': 'reject', 'response': {'status': 451, 'enhanced_status': '4.7.1',
+                                                     'message': 'Temporary scanning failure'}}
+        if verdict == 'reject':
+            return {'action': 'reject', 'response': {'status': 554, 'enhanced_status': '5.7.1',
+                                                     'message': 'Message rejected by scanning policy'}}
+        if verdict == 'hold':
+            raw = b'X-Spam: Yes\r\n' + raw
+    info = extract_email_info(raw)
+    info['发件人'] = sender
+    # An address added to a DATA hook does not necessarily have a resolved
+    # local account. Let the SMTP server resolve the complete final envelope in
+    # a single private transaction whenever a recipient was expanded or held.
+    final = Route()
+    ready = []
+    for dest, route in checked.items():
+        info['收件人'] = dest
+        record, held, _ = save_mail_record(info, direction='接收' if incoming else '发送',
+                                       raw_email=raw, route=route, awaiting_smtp=True)
+        if held:
+            continue
+        ready.append(record)
+        for target in route.recipients:
+            if target not in final.recipients:
+                final.recipients.append(target)
+        final.external |= route.external
+        final.visible.update(route.visible)
+        final.copies.update(route.copies)
+    if not ready:
+        return {'action': 'discard'}
+    reroute = set(recipients) != set(final.recipients) or final.copies or final.external
+    if reroute:
+        try:
+            deliver(sender, final, raw, ready[0])
+        except Unconfirmed:
+            for n in ready:
+                finish_smtp_record(n, '未收到队列确认，请人工核对')
+            return {'action': 'discard'}
+        except Exception as err:
+            for n in ready:
+                finish_smtp_record(n, type(err).__name__)
+            raise
+    for n in ready:
+        finish_smtp_record(n)
+    return {'action': 'discard' if reroute else 'accept'}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        if self.path != '/check':
+            return self.send_error(404)
+        try:
+            self.connection.settimeout(30)
+            count = int(self.headers.get('Content-Length', 0))
+            if not 0 < count <= 115_343_360:
+                return self.send_error(413)
+            result = decide(json.loads(self.rfile.read(count)))
+        except Denied:
+            result = {'action': 'reject', 'response': {'status': 550, 'enhanced_status': '5.7.1',
+                                                       'message': 'Delivery prohibited by policy'}}
+        except Exception as exc:
+            print('Stalwart policy failure:', type(exc).__name__, file=sys.stderr, flush=True)
+            return self.send_error(503)
+        body = json.dumps(result).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class PolicyHTTP(ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(('127.0.0.1', 18081), Handler)
+
+
+========== deploy/stalwart/native.py ==========
+
+"""Start Stalwart in a dedicated PostgreSQL-backed Compose project."""
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+
+import psycopg2
+
+from provision import SERVER, configure
+
+
+def health():
+    if not Path('/run/mail-review/delivery.sock').is_socket():
+        return 1
+    ctx = ssl.create_default_context(cafile='/var/mail-ca/cert.pem')
+    ports = (25, 587, 993, 995) if os.getenv('MAIL_PUBLIC') == '1' else (587, 993, 995)
+    for port in ports:
+        with socket.create_connection(('127.0.0.1', port), 2) as conn:
+            if port in (587, 25):
+                if not conn.recv(1024).startswith(b'220'):
+                    return 1
+            else:
+                with ctx.wrap_socket(conn, server_hostname='mailserver') as session:
+                    if not session.recv(1024).startswith((b'* OK', b'+OK')):
+                        return 1
+    return 0
+
+
+def initialize():
+    os.umask(0o077)
+    user = pwd.getpwnam('stalwart')
+
+    def own(name, mode):
+        os.chown(name, user.pw_uid, user.pw_gid)
+        os.chmod(name, mode)
+
+    for name in ['/etc/stalwart', '/etc/mail-tls', '/var/lib/stalwart', '/run/mail-review',
+                 '/var/spool/mail_audit', '/run/mail-policy']:
+        Path(name).mkdir(parents=True, exist_ok=True)
+        own(name, 0o700)
+    hook = '/run/mail-hook-password'
+    shutil.copyfile('/run/keys/hook', hook)
+    own(hook, 0o400)
+    credential = Path('/run/mail-store-password')
+    router = Path('/run/keys/router').read_text().strip()
+    if credential.is_symlink():
+        raise RuntimeError('Invalid mail store credential path')
+    credential.write_text(router)
+    own(credential, 0o400)
+    with psycopg2.connect(host='postgres', user='mailrouter', dbname='mail', password=router,
+                          connect_timeout=5) as db, db.cursor() as cursor:
+        cursor.execute('SELECT current_schema()')
+        if cursor.fetchone()[0] != 'mailstore':
+            raise RuntimeError('This database does not belong to the Stalwart project')
+        cursor.execute('SELECT domain FROM public.mail_domains')
+        domains = [domain for domain, in cursor.fetchall()]
+    db.close()
+    store = {'@type': 'PostgreSql', 'host': 'postgres', 'database': 'mail', 'authUsername': 'mailrouter',
+             'authSecret': {'@type': 'File', 'filePath': str(credential)}, 'poolMaxConnections': 16}
+    conf = Path(SERVER[-1])
+    conf.write_text(json.dumps(store))
+    own(conf, 0o600)
+
+    cert, key = '/etc/mail-tls/cert.pem', '/etc/mail-tls/key.pem'
+    if not Path(key).is_file() or not Path(cert).is_file() or subprocess.call(
+            ['openssl', 'x509', '-in', cert, '-checkend', '86400', '-noout'], stdout=subprocess.DEVNULL):
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-days', '365',
+                        '-subj', '/CN=mailserver', '-addext', 'subjectAltName=DNS:mailserver,DNS:mail.local.test',
+                        '-keyout', key, '-out', cert], check=True, stderr=subprocess.DEVNULL)
+    own(cert, 0o644)
+    own(key, 0o600)
+    shutil.copyfile(cert, '/var/mail-ca/cert.pem')
+    os.chmod('/var/mail-ca/cert.pem', 0o644)
+    marker = Path('/run/mail-public')
+    marker.unlink(missing_ok=True)
+    if os.getenv('MAIL_PUBLIC') == '1':
+        if os.getenv('MAIL_SCAN') != '1':
+            raise RuntimeError('The public deployment requires a scanner')
+        subprocess.run(['/bin/sh', '/opt/mail/verify-tls.sh'], check=True)
+        for name in ['fullchain.pem', 'privkey.pem']:
+            private = '/etc/mail-tls/' + name
+            shutil.copyfile('/run/public-tls/' + name, private)
+            own(private, 0o600)
+        marker.touch(mode=0o644)
+    os.environ['MAIL_LOG_FILE'] = '/run/mail-policy/debug.log'
+    os.setgroups([])
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
+    configure(os.environ['STALWART_DOMAIN'].lower(), domains)
+
+
+def main():
+    initialize()
+    from delivery import QUEUE, Review, socketserver
+    from hook import PolicyHTTP
+    Path(QUEUE).unlink(missing_ok=True)
+    with socketserver.ThreadingUnixStreamServer(QUEUE, Review) as review, PolicyHTTP() as policy:
+        for server in (review, policy):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        mail = subprocess.Popen(SERVER)
+        signal.signal(signal.SIGTERM, lambda *_: mail.terminate())
+        signal.signal(signal.SIGINT, lambda *_: mail.terminate())
+        print('Stalwart protocol service · PostgreSQL · delivery policies ready')
+        return mail.wait()
+
+
+if __name__ == '__main__':
+    sys.exit(health() if sys.argv[1:] == ['check'] else main())
+
+
+========== deploy/stalwart/provision.py ==========
+
+"""Configure the upstream Rust server using its documented JMAP management API."""
+import base64
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import time
+import urllib.request
+
+SERVER = ['/usr/local/bin/stalwart', '--config', '/etc/stalwart/config.json']
+SINGLETONS = {'Authentication', 'SystemSettings', 'MtaStageAuth', 'MtaStageData', 'MtaStageRcpt'}
+
+
+class Management:
+    def __init__(self, auth):
+        self.auth = 'Basic ' + base64.b64encode(auth.encode()).decode()
+        self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def call(self, name, method, args):
+        body = {
+            'using': ['urn:ietf:params:jmap:core', 'urn:stalwart:jmap'],
+            'methodCalls': [['x:' + name + '/' + method, args, 'conf']],
+        }
+        req = urllib.request.Request('http://127.0.0.1:8080/jmap/', data=json.dumps(body).encode(),
+                                     headers={'Content-Type': 'application/json', 'Authorization': self.auth})
+        with self.http.open(req, timeout=12) as response:
+            kind, result, _ = json.load(response)['methodResponses'][0]
+        if kind == 'error' or result.get('notCreated') or result.get('notUpdated'):
+            # Validation errors may contain private values. Log only field names.
+            problem = next(iter((result.get('notCreated') or result.get('notUpdated') or {'err': result}).values()))
+            fields = list(problem.get('properties', []))
+            fields.extend(e.get('property') for e in problem.get('validationErrors', []))
+            raise RuntimeError(f"{name}/{method} {problem.get('type')}: {fields}")
+        return result
+
+    def put(self, name, values, key=None):
+        args = {'ids': ['singleton']} if name in SINGLETONS else {}
+        existing = self.call(name, 'get', args)['list']
+        obj = next((v for v in existing if not key or v.get(key) == values[key]), None)
+        if not obj:
+            return self.call(name, 'set', {'create': {'cfg': values}})['created']['cfg']['id']
+        patch = {k: v for k, v in values.items() if k != '@type' and v != obj.get(k)}
+        if patch:
+            self.call(name, 'set', {'update': {obj['id']: patch}})
+        return obj['id']
+
+    def certificate(self, hostname, chain, key):
+        values = {
+            'certificate': {'@type': 'Text', 'value': Path('/etc/mail-tls', chain).read_text()},
+            'privateKey': {'@type': 'Text', 'secret': Path('/etc/mail-tls', key).read_text()},
+        }
+        records = self.call('Certificate', 'get', {})['list']
+        for cert in records:
+            if hostname in cert.get('subjectAlternativeNames', {}):
+                self.call('Certificate', 'set', {'update': {cert['id']: values}})
+                return cert['id']
+        return self.call('Certificate', 'set', {'create': {'cfg': values}})['created']['cfg']['id']
+
+    def setup(self, primary, domains):
+        directory = self.put('Directory', {
+            '@type': 'Sql', 'description': 'Enterprise Mail PostgreSQL',
+            'store': {'@type': 'Default'},
+            'queryLogin': """SELECT address AS name, password_hash AS secret, address AS description,
+                'individual' AS type FROM public.active_mailboxes WHERE address=lower($1)""",
+            'queryRecipient': """SELECT address AS name, address AS description, 'individual' AS type
+                FROM public.active_mailboxes WHERE address=lower($1)
+                UNION SELECT destination, destination, 'individual' FROM public.mail_aliases
+                WHERE address=lower($1) AND forward_enabled=1
+                UNION SELECT destination, destination, 'individual' FROM public.mail_groups
+                WHERE address=lower($1)""",
+            'queryMemberOf': 'SELECT address FROM public.active_mailboxes WHERE address=$1 AND false',
+            'queryEmailAliases': """SELECT address FROM public.mail_aliases
+                WHERE destination=lower($1) AND send_enabled=1""",
+        }, 'description')
+        self.put('Authentication', {'directoryId': directory})
+        ids = {}
+        for domain in sorted(set(domains) | {primary}):
+            ids[domain] = self.put('Domain', {
+                'name': domain,
+                'certificateManagement': {'@type': 'Manual'},
+                'dkimManagement': {'@type': 'Manual'},
+                'dnsManagement': {'@type': 'Manual'},
+                'subAddressing': {'@type': 'Enabled'},
+            }, 'name')
+        public = os.getenv('MAIL_PUBLIC') == '1'
+        hostname = os.environ['MAIL_FQDN'] if public else 'mail.' + primary
+        cert = self.certificate('mailserver', 'cert.pem', 'key.pem')
+        if public:
+            cert = self.certificate(hostname, 'fullchain.pem', 'privkey.pem')
+        self.put('SystemSettings', {'defaultHostname': hostname, 'defaultDomainId': ids[primary],
+                                    'defaultCertificateId': cert})
+        listeners = [('submission', 'smtp', 587, False), ('imaps', 'imap', 993, True),
+                     ('pop3s', 'pop3', 995, True), ('approval', 'smtp', 10026, False)]
+        if public:
+            listeners.append(('smtp', 'smtp', 25, False))
+        # The DATA hook now obtains the Rspamd verdict directly, including
+        # quarantine decisions that are invisible in a hook's original headers.
+        for obj in ('NetworkListener', 'MtaMilter'):
+            records = self.call(obj, 'get', {})['list']
+            obsolete = [x['id'] for x in records if (not public and x.get('name') == 'smtp')
+                        or x.get('host') == 'scan']
+            if obsolete:
+                self.call(obj, 'set', {'destroy': obsolete})
+        for name, protocol, port, implicit in listeners:
+            host = '127.0.0.1' if name == 'approval' else '0.0.0.0'
+            self.put('NetworkListener', {
+                'name': name, 'protocol': protocol, 'bind': {f'{host}:{port}': True},
+                'useTls': name != 'approval', 'implicitTls': implicit,
+            }, 'name')
+        self.put('MtaStageAuth', {'require': {'else': 'local_port == 587'}})
+        relay = 'local_port == 10026 || (local_port == 587 && !is_empty(authenticated_as))' if public else 'false'
+        self.put('MtaStageRcpt', {'allowRelaying': {'else': relay}})
+        self.put('MtaStageData', {
+            'enableSpamFilter': {'else': 'false'}, 'dkimSignDomain': {'else': 'false'},
+            'maxMessageSize': {'else': '52428800'},
+        })
+        self.put('MtaHook', {
+            'url': 'http://127.0.0.1:18081/check',
+            'enable': {'else': 'local_port != 10026'},
+            'stages': {'rcpt': True, 'data': True},
+            'tempFailOnError': True, 'timeout': 95000,
+        }, 'url')
+
+
+def configure(primary, domains):
+    # Recovery has no host port. The normal server inherits no temporary administrator.
+    auth = 'admin:' + secrets.token_hex(32)
+    manager = Management(auth)
+    env = dict(os.environ, STALWART_RECOVERY_MODE='1', STALWART_RECOVERY_MODE_BIND='127.0.0.1',
+               STALWART_RECOVERY_ADMIN=auth)
+    proc = subprocess.Popen(SERVER, env=env)
+    try:
+        for _ in range(180):
+            if proc.poll() is not None:
+                raise RuntimeError('Stalwart could not open its private PostgreSQL schema')
+            try:
+                manager.call('Domain', 'get', {})
+                break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            raise RuntimeError('Stalwart management service did not start in time')
+        manager.setup(primary, domains)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=30)
 
 
 ========== deploy/start-webmail.sh ==========

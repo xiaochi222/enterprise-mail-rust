@@ -13,6 +13,8 @@
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/accounts.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/filters.png</image:loc></image:image>
     <image:image><image:loc>https://xiaochi222.github.io/enterprise-mail-rust/assets/webmail.png</image:loc></image:image></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/internet/</loc></url>
+  <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/offline/</loc></url>
   <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/deploy/</loc></url>
   <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/license/</loc></url>
   <url><loc>https://xiaochi222.github.io/enterprise-mail-rust/compare/</loc></url>

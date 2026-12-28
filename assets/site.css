@@ -216,3 +216,46 @@ footer{background:var(--paper);border-color:var(--line)}
 .reader{max-width:888px}.reader>p{margin:0 0 20px}.reader>.shot{margin:30px 0 48px}.reader pre{background:#20354a;border-radius:5px;padding:19px 22px;white-space:pre-wrap;overflow-wrap:anywhere;margin:16px 0 20px}
 .reader pre code{background:transparent;color:#f5f8ff;padding:0}.reader li{margin-block:9px;line-height:1.8}.reader p,.reader td,.reader li,.reader a,.intro{overflow-wrap:anywhere}
 .reader h3{margin:34px 0 13px}.reader td:first-child,.reader th{white-space:normal}.reader th:first-child{min-width:130px}.reader .table{max-width:100%}
+/* Deployment and release notes */
+.mode-links{display:flex;flex-wrap:wrap;align-items:center;gap:12px 30px;height:auto;position:static;box-shadow:none;background:transparent;padding:0 0 22px;border-bottom:1px solid var(--line)}
+.mode-links a{color:var(--blue);padding:0;display:inline-flex;align-items:center;gap:7px;font-size:15px;font-weight:600}
+.mode-links a::before{content:"↓";font-weight:400}
+.mode-links a:hover{text-decoration:underline;text-underline-offset:4px}
+.mode-links a::after{display:none}
+.reading>h3{margin:28px 0 10px}
+.reading :is(p,li)>code,.reader .table td code{white-space:normal;overflow-wrap:anywhere}
+.reader .table td{min-width:155px;overflow-wrap:anywhere}
+.reading>p,.reading li{line-height:1.87}
+.reading>.cli{margin:18px 0 23px}
+.reading>h2:target{color:var(--blue)}
+.change{border:0;border-left:3px solid var(--blue);border-radius:0;box-shadow:none;background:transparent;padding:2px 0 4px 27px}
+.change .vrow{justify-content:flex-start;gap:20px}
+.change .vrow h2{font-family:Georgia,serif;font-size:32px;line-height:1.1;font-weight:500}
+.change h3{margin:18px 0 10px;font-size:21px}
+.change p{max-width:46em;margin:0 0 15px;line-height:1.88}
+.change .textlink,.start .textlink{display:inline-flex;vertical-align:middle;margin-right:19px}
+.roadmap{border-top:1px solid var(--line)}
+.roadmap li{gap:26px;padding:20px 0}
+.roadmap strong a{color:var(--ink);text-decoration:none}
+.roadmap strong a:hover{color:var(--blue);text-decoration:underline}
+.roadmap .phase{background:transparent;min-width:60px;text-align:left;font-size:14px;line-height:1.9}
+.roadmap .ready{color:#17694f}
+.roadmap .ready::before{content:"✓";margin-right:7px}
+.roadmap p{margin:3px 0 0}
+@media(max-width:640px){
+ .mode-links{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+ .mode-links a{font-size:14px}
+ .change{padding-left:16px}
+ .change .textlink{margin-right:3px;font-size:14px}
+ .change .vrow h2{font-size:27px}
+ .roadmap li{gap:11px;padding:16px 0}
+ .roadmap .phase{font-size:13px;min-width:51px}
+ .roadmap p{font-size:14px}
+ .reader .table td{min-width:135px}
+}
+
+.intro h1 span{display:inline-block}
+.guide .cli,.guide .table{position:relative;background-clip:padding-box}
+.guide .table{background-color:var(--paper)}
+.guide .cli,.guide .table{z-index:1}
+@media(max-width:560px){.intro h1 span{display:block}.intro h1{overflow-wrap:anywhere}}

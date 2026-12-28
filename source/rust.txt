@@ -1,6 +1,6 @@
 Enterprise Mail Rust  ·  Rust 管理服务
 https://github.com/xiaochi222/enterprise-mail-rust
-Git commit af6cc9fa89dbf4e29a0fa3d5d31ae108f1224ff3
+Git commit f6910d3b25fc17c12e40c148fc2d31d3f5997da3
 Copyright © 2026 谢嘉鑫 · MIT
 
 MIT License
@@ -45,7 +45,7 @@ SOFTWARE.
 
 [package]
 name = "mail-admin"
-version = "2.5.5"
+version = "2.6.0"
 edition = "2024"
 rust-version = "1.88"
 authors = ["谢嘉鑫"]
@@ -412,14 +412,84 @@ pub async fn verify(app: &App, pass: &str, encoded: &str) -> Result<bool> {
 }
 pub async fn bootstrap(app: &App) -> Result<()> {
     let mut c = app.pool.get().await?;
+    if env::var("MAIL_ENGINE").as_deref() == Ok("stalwart") {
+        if !exists(
+            &mut c,
+            "SELECT 1 FROM pg_namespace WHERE nspname='mailstore'",
+            vec![],
+        )
+        .await?
+        {
+            return Err(conflict(
+                "请使用 Stalwart 独立项目及数据库卷，禁止覆盖原邮件服务",
+            ));
+        }
+        let domain = env::var("STALWART_DOMAIN")
+            .unwrap_or_default()
+            .to_lowercase();
+        if !valid_domain(&domain) {
+            return Err(bad("请提供有效的 STALWART_DOMAIN"));
+        }
+        if env::var("MAIL_PUBLIC").as_deref() != Ok("1") {
+            run(
+                &mut c,
+                "INSERT INTO 企业域名(域名,主机名) VALUES(?,?) ON CONFLICT(域名) DO NOTHING",
+                vec![domain.clone().into(), format!("mail.{domain}").into()],
+            )
+            .await?;
+        } else if env::var("MAIL_DOMAIN").unwrap_or_default().to_lowercase() != domain {
+            return Err(conflict("Stalwart 主域与公网域名不一致"));
+        }
+    } else if exists(
+        &mut c,
+        "SELECT 1 FROM pg_namespace WHERE nspname='mailstore'",
+        vec![],
+    )
+    .await?
+    {
+        return Err(conflict("该数据卷属于 Stalwart，请使用对应的部署配置"));
+    }
+    if env::var("MAIL_PUBLIC").as_deref() == Ok("1") {
+        // The signing service sees a read-only mount. Keep the keys private
+        // while allowing the mail service UID to use pre-upgrade keys.
+        use std::os::unix::fs::{PermissionsExt, chown};
+        let root = std::path::Path::new("/etc/opendkim/keys");
+        let uid = if env::var("MAIL_ENGINE").as_deref() == Ok("stalwart") {
+            2000
+        } else {
+            5000
+        };
+        chown(root, Some(uid), Some(uid))?;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() || !valid_domain(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            chown(entry.path(), Some(uid), Some(uid))?;
+            let key = entry.path().join("default.private");
+            if std::fs::symlink_metadata(&key).is_ok_and(|m| m.is_file()) {
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+                chown(key, Some(uid), Some(uid))?;
+            }
+        }
+    }
+    c.batch_execute(include_str!("../deploy/postgres/delivery.sql"))
+        .await?;
     if !exists(&mut c, "SELECT id FROM 管理员 LIMIT 1", vec![]).await? {
         let encoded = hash(app, &secret("admin")).await?;
-        run(
-            &mut c,
-            "INSERT INTO 管理员(用户名,密码,角色,状态) VALUES ('admin',?,'超级管理员',1)",
-            vec![encoded.into()],
-        )
-        .await?;
+        begin(&mut c).await?;
+        let created = async {
+            run(
+                &mut c,
+                "INSERT INTO 管理员(用户名,密码,角色,状态) VALUES ('admin',?,'超级管理员',1)",
+                vec![encoded.into()],
+            )
+            .await?;
+            domains::public_first_run(app, &mut c).await
+        }
+        .await;
+        finish(&mut c, created).await?;
     }
     Ok(())
 }
@@ -641,7 +711,17 @@ async fn create(app: &App, tx: &Sender) -> Result<J> {
     );
     data["name"] = json!(name);
     data["format"] = json!(bundle::FORMAT);
-    progress(tx, 45, "正在归档邮箱邮件和待审核原件");
+    data["mail_engine"] = deployment()["mail_engine"].clone();
+    let native = data["mail_engine"] == "stalwart";
+    progress(
+        tx,
+        45,
+        if native {
+            "正在归档审核原件，Stalwart 邮件存储需单独备份"
+        } else {
+            "正在归档邮箱邮件和待审核原件"
+        },
+    );
     let meta = tokio::task::spawn_blocking(move || bundle::create(data))
         .await
         .map_err(problem)??;
@@ -1039,10 +1119,21 @@ pub fn unpack(file: File, expected: Option<&str>) -> Result<Bundle> {
             if !valid_name(name)
                 || expected.is_some_and(|s| s != name)
                 || value["format"] != FORMAT
-                || value["backup_version"] != env!("CARGO_PKG_VERSION")
+                || (value["backup_version"] != env!("CARGO_PKG_VERSION")
+                    && value["backup_version"] != "2.5.5")
                 || !value["backup_time"].is_string()
             {
                 return Err(invalid());
+            }
+            let engine = if value["backup_version"] == "2.5.5" {
+                json!("postfix-dovecot")
+            } else {
+                value["mail_engine"].clone()
+            };
+            if engine != deployment()["mail_engine"] {
+                return Err(bad(
+                    "备份所属邮件服务与当前实例不同，请在原类型的实例上恢复",
+                ));
             }
             db = bytes;
         } else {
@@ -1107,7 +1198,12 @@ impl PendingFiles {
 }
 fn owner(path: &FilePath, dir: bool, public: bool) -> Result<()> {
     if !public {
-        chown(path, Some(5000), Some(5000))?;
+        let uid = if std::env::var("MAIL_ENGINE").as_deref() == Ok("stalwart") {
+            2000
+        } else {
+            5000
+        };
+        chown(path, Some(uid), Some(uid))?;
     }
     fs::set_permissions(
         path,
@@ -1559,6 +1655,10 @@ async fn reads(c: &mut Conn, r: &[&str], q: &Params) -> Reply {
             let spec = dns_config(&d);
             if *what == "dns-records" {
                 Ok(ok(spec))
+            } else if std::env::var("MAIL_OFFLINE").as_deref() == Ok("1") {
+                Err(bad(
+                    "离线局域网模式不查询公网 DNS，内部邮件无需发布公网记录",
+                ))
             } else {
                 check(&spec).await
             }
@@ -1671,11 +1771,13 @@ async fn valid_delivery(c: &mut Conn, g: u64, expected: Option<&str>) -> Result<
     let base =
         "CONCAT(split_part(split_part(m.成员邮箱,'@',1),'+',1),'@',split_part(m.成员邮箱,'@',-1))";
     let sql=format!("SELECT m.id FROM 分发组成员 m LEFT JOIN 企业域名 d ON d.域名=split_part(m.成员邮箱,'@',-1)
-   WHERE m.分发组id=? AND (EXISTS(SELECT 1 FROM 邮件分发组 g WHERE g.组邮箱={base}) OR (d.id IS NOT NULL AND (d.是否启用<>1 OR (
+   WHERE m.分发组id=? AND (EXISTS(SELECT 1 FROM 邮件分发组 g WHERE g.组邮箱={base}) OR d.id IS NULL OR d.是否启用<>1 OR (
      NOT EXISTS(SELECT 1 FROM 邮箱账号凭证 a WHERE a.邮箱地址 IN(m.成员邮箱,{base}) AND a.是否启用=1 AND a.账号状态='正常')
-     AND NOT EXISTS(SELECT 1 FROM 邮箱别名 b WHERE b.别名邮箱 IN(m.成员邮箱,{base}) AND b.状态=1))))) LIMIT 1");
+     AND NOT EXISTS(SELECT 1 FROM mail_aliases b WHERE b.address IN(m.成员邮箱,{base}) AND b.forward_enabled=1))) LIMIT 1");
     if exists(c, &sql, vec![g.into()]).await? {
-        return Err(conflict("请检查组内是否存在嵌套分发组或不可用的本域邮箱"));
+        return Err(conflict(
+            "组内仅允许已启用的本地邮箱及可转发的别名，不支持组嵌套或外部地址",
+        ));
     }
     Ok(())
 }
@@ -2020,13 +2122,58 @@ async fn check(spec: &J) -> Reply {
     Ok(ok(json!({"status":states,"actual_values":actual})))
 }
 
+// Only runs in the transaction that creates the first administrator. Restarting
+// an initialized server can never reset a password or recreate a revoked grant.
+pub async fn public_first_run(app: &App, c: &mut Conn) -> Result<()> {
+    let domain = env::var("MAIL_DOMAIN").unwrap_or_default().to_lowercase();
+    if env::var("MAIL_PUBLIC").as_deref() != Ok("1") || domain.is_empty() {
+        return Ok(());
+    }
+    let host = env::var("MAIL_FQDN").unwrap_or_default().to_lowercase();
+    let ip = env::var("MAIL_PUBLIC_IP").unwrap_or_default();
+    if !valid_domain(&domain)
+        || !valid_domain(&host)
+        || !host.ends_with(&format!(".{domain}"))
+        || ip.parse::<std::net::Ipv4Addr>().is_err()
+    {
+        return Err(bad("请检查公网邮箱域、邮件主机名和公网 IPv4"));
+    }
+    let mut spec = json!({"域名":domain, "主机名":host, "公网IP":ip});
+    let n = insert(c, "企业域名", &spec, "域名 主机名").await?;
+    let _ = regenerate(c, n, &mut spec, false).await?;
+    let addr = env::var("MAIL_INITIAL_SENDER")
+        .unwrap_or_default()
+        .to_lowercase();
+    if !addr.is_empty() {
+        if !valid_email(&addr) || !addr.ends_with(&format!("@{domain}")) {
+            return Err(bad("初始发件人必须是指定域的完整邮箱地址"));
+        }
+        let pass = auth::hash(app, &secret("first-mail")).await?;
+        let mailbox = scalar(
+            c,
+            "INSERT INTO 邮箱账号凭证(邮箱地址,邮箱密码,密码强度)
+            VALUES (?,?,'强') RETURNING id",
+            vec![addr.into(), pass.into()],
+        )
+        .await?;
+        run(
+            c,
+            "INSERT INTO 域外发送权限(权限名称,应用对象类型,应用对象id,权限类型,优先级)
+            VALUES ('首次部署指定的发件邮箱','用户',?,'允许',0)",
+            vec![mailbox.into()],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 
 ========== src/mail.rs ==========
 
 use super::*;
 pub async fn handle(c: &mut Conn, m: &str, r: &[&str], user: &J, q: &Params, j: &J) -> Reply {
     match (m,r){
- ("GET",["clamav","status"|"stats"])=>Ok(ok(json!({"enabled":false,"running":false,"message":"本机隔离版未启用病毒扫描"}))),
+ ("GET",["clamav","status"|"stats"])=>scan_health().await,
  ("GET",["stats"])=>Ok(ok(one(c,"SELECT COUNT(*) 今日邮件总数,COUNT(*) FILTER (WHERE 邮件方向='发送') 今日发送,COUNT(*) FILTER (WHERE 邮件方向='接收') 今日接收,(SELECT COUNT(*) FROM 待审核邮件 WHERE 审核状态='待审核') 待审核邮件数,(SELECT COUNT(*) FROM 用户对象) 用户总数,(SELECT COUNT(*) FROM 用户对象 WHERE 状态=1) 活跃用户数,(SELECT COUNT(*) FROM 敏感词库 WHERE 状态=1) 启用敏感词数,(SELECT COUNT(*) FROM 邮件审核规则 WHERE 状态=1) 启用审核规则数 FROM 邮件收发记录 WHERE 发送时间>=CURRENT_DATE AND 发送时间< CURRENT_DATE+1",vec![]).await?)),
  ("GET",["stats","daily"])=>{
    let days=integer(q,"days",7,90)?;
@@ -2172,6 +2319,29 @@ async fn stats(c: &mut Conn, q: &Params, kind: &str) -> Reply {
     }
 }
 
+async fn scan_health() -> Reply {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if env::var("MAIL_SCAN").as_deref() != Ok("1") {
+        return Ok(ok(
+            json!({"deployment":deployment(),"enabled":false,"running":false,"message":"本部署未启用病毒扫描"}),
+        ));
+    }
+    let check = async {
+        let mut socket = tokio::net::TcpStream::connect(("clamav", 3310)).await?;
+        socket.write_all(b"zPING\0").await?;
+        let mut answer = [0; 5];
+        socket.read_exact(&mut answer).await?;
+        Ok::<bool, std::io::Error>(&answer == b"PONG\0")
+    };
+    let running = matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), check).await,
+        Ok(Ok(true))
+    );
+    Ok(ok(
+        json!({"deployment":deployment(),"enabled":true,"running":running,"message":if running {"ClamAV 在线"}else{"ClamAV 无响应，请检查服务"}}),
+    ))
+}
+
 
 ========== src/main.rs ==========
 
@@ -2314,9 +2484,20 @@ struct App {
 async fn health(State(app): State<App>) -> Reply {
     let conn = app.pool.get().await?;
     conn.simple_query("SELECT 1").await?;
-    Ok(response(
-        json!({"status":"ok","service":"mail-admin","runtime":"rust","version":env!("CARGO_PKG_VERSION"),"database":"ok","engine":"PostgreSQL"}),
-    ))
+    let mut info = deployment();
+    info["database"] = json!("ok");
+    info["status"] = json!("ok");
+    Ok(response(info))
+}
+fn deployment() -> J {
+    json!({
+        "service":"mail-admin", "runtime":"rust", "version":env!("CARGO_PKG_VERSION"),
+        "engine":"PostgreSQL",
+        "mail_engine":env::var("MAIL_ENGINE").unwrap_or_else(|_| "postfix-dovecot".into()),
+        "mode":if env::var("MAIL_PUBLIC").as_deref() == Ok("1") {"public"}
+               else if env::var("MAIL_OFFLINE").as_deref() == Ok("1") {"lan"} else {"local"},
+        "scan":env::var("MAIL_SCAN").as_deref() == Ok("1")
+    })
 }
 
 async fn api(State(app): State<App>, Path(path): Path<String>, req: Request) -> Reply {
@@ -2456,6 +2637,7 @@ async fn main() {
         eprintln!("初始化失败 {}", e.1);
         std::process::exit(1)
     }
+    tokio::spawn(review::expire(app.clone()));
     let router = Router::new()
         .route("/health", get(health))
         .route(
@@ -3095,19 +3277,30 @@ async fn write(c: &mut Conn, rule: &Rule, m: &str, r: &[&str], j: &J) -> Reply {
             return Err(bad("源组和目标组必须不同"));
         }
     }
-    if table == "邮箱账号黑白名单规则" {
+    if matches!(
+        table,
+        "域名控制规则" | "域外发送权限" | "邮箱账号黑白名单规则" | "强制抄送规则" | "邮件审核规则"
+    ) {
+        let prefix = if table == "强制抄送规则" {
+            "监管对象"
+        } else {
+            "应用对象"
+        };
         let rule = one(
             c,
-            "SELECT 应用对象类型 kind,应用对象id target FROM 邮箱账号黑白名单规则 WHERE id=?",
+            &format!("SELECT *,{prefix}类型 kind,{prefix}id target FROM {table} WHERE id=?"),
             vec![n.into()],
         )
         .await?;
         let target = match text(&rule, "kind").as_str() {
-            "邮箱账号" => Some("邮箱账号凭证"),
+            "用户" | "邮箱账号" => Some("邮箱账号凭证"),
+            "用户组" => Some("用户组对象"),
             "域名" => Some("企业域名"),
             _ => None,
         };
+        let enabled = rule["状态"].as_i64() == Some(1);
         if let Some(t) = target
+            && enabled
             && !exists(
                 c,
                 &format!("SELECT id FROM {t} WHERE id=?"),
@@ -3115,7 +3308,50 @@ async fn write(c: &mut Conn, rule: &Rule, m: &str, r: &[&str], j: &J) -> Reply {
             )
             .await?
         {
-            return Err(bad("规则对象不存在"));
+            return Err(bad("规则对象不存在，请重新选择"));
+        }
+        if table == "强制抄送规则" && enabled {
+            for addr in text(&rule, "监管邮箱").split(',') {
+                let dest = addr.trim().to_lowercase();
+                if !valid_email(&dest)
+                    || !exists(
+                        c,
+                        "SELECT address FROM active_mailboxes WHERE address=?",
+                        vec![dest.into()],
+                    )
+                    .await?
+                {
+                    return Err(bad("强制抄送仅支持已启用的本地邮箱"));
+                }
+            }
+        }
+        if table == "邮件审核规则"
+            && enabled
+            && (!valid_email(&text(&rule, "审核人邮箱"))
+                || !matches!(rule["审核超时小时"].as_i64(), Some(1..=8760)))
+        {
+            return Err(bad("请填写审核人邮箱和 1 至 8760 的审核超时小时数"));
+        }
+    }
+    if table == "附件规则" {
+        let row = one(
+            c,
+            "SELECT 规则类型,规则条件 FROM 附件规则 WHERE id=?",
+            vec![n.into()],
+        )
+        .await?;
+        let condition = text(&row, "规则条件");
+        let valid = match text(&row, "规则类型").as_str() {
+            "附件数量" | "文件大小" => condition.trim().parse::<u32>().is_ok_and(|v| v > 0),
+            "文件类型" => condition.split(',').all(|e| {
+                let ext = e.trim().trim_start_matches('.');
+                !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            }),
+            "内容检测" => !condition.trim().is_empty(),
+            _ => false,
+        };
+        if !valid {
+            return Err(bad("请填写扩展名列表、正整数阈值或文本附件关键词"));
         }
     }
     if matches!(table, "域名控制规则" | "邮箱账号黑白名单规则") {
@@ -3149,7 +3385,7 @@ async fn write(c: &mut Conn, rule: &Rule, m: &str, r: &[&str], j: &J) -> Reply {
                     continue;
                 }
                 if domains {
-                    if !valid_domain(name.trim_start_matches("*.")) {
+                    if !valid_domain(name.strip_prefix("*.").unwrap_or(&name)) {
                         return Err(bad("域名格式有误"));
                     }
                     run(
@@ -3185,7 +3421,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     fs,
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
+    net::UnixStream,
     time::{Duration, timeout},
 };
 
@@ -3364,85 +3600,48 @@ fn recipients(s: &str) -> Result<Vec<String>> {
     }
     Ok(out)
 }
-fn smtp_body(raw: &[u8]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(raw.len() + 128);
-    for line in raw.split_inclusive(|b| *b == b'\n') {
-        let line = line.strip_suffix(b"\n").unwrap_or(line);
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if line.starts_with(b".") {
-            data.push(b'.')
-        }
-        data.extend_from_slice(line);
-        data.extend_from_slice(b"\r\n");
-    }
-    data.extend_from_slice(b".\r\n");
-    data
-}
-type Channel = BufReader<TcpStream>;
-async fn reply(socket: &mut Channel) -> std::io::Result<u16> {
-    let mut line = String::new();
-    for _ in 0..100 {
-        line.clear();
-        if socket.read_line(&mut line).await? == 0 || line.len() > 2048 {
-            return Err(std::io::Error::other("invalid SMTP reply"));
-        }
-        if line.as_bytes().get(3) != Some(&b'-') {
-            return line
-                .get(..3)
-                .and_then(|v| v.parse().ok())
-                .ok_or_else(|| std::io::Error::other("invalid SMTP code"));
-        }
-    }
-    Err(std::io::Error::other("invalid SMTP response"))
-}
-async fn command(socket: &mut Channel, cmd: &str, expected: u16) -> std::io::Result<()> {
-    socket.get_mut().write_all(cmd.as_bytes()).await?;
-    let code = reply(socket).await?;
-    if code == expected || expected == 250 && code == 251 {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!("SMTP reply {code}")))
-    }
-}
-async fn send(sender: &str, to: &[String], raw: &[u8]) -> Result<()> {
+// Only an already reserved approval can enter the mail filter on this socket.
+// The mail service rechecks the envelope, group members and current permissions.
+async fn send(log: u64, raw: &[u8]) -> Result<()> {
     let failed = || {
         Error(
             StatusCode::BAD_GATEWAY,
-            "邮件服务器未接受投递，可重试".into(),
+            "邮件服务未接受投递，请稍后重试".into(),
         )
     };
-    let mut socket = timeout(Duration::from_secs(20), async {
-        let mut s = BufReader::new(TcpStream::connect(("mailserver", 10026)).await?);
-        command(&mut s, "", 220).await?;
-        command(&mut s, "EHLO mail-admin.local\r\n", 250).await?;
-        command(&mut s, &format!("MAIL FROM:<{sender}>\r\n"), 250).await?;
-        for dest in to {
-            command(&mut s, &format!("RCPT TO:<{dest}>\r\n"), 250).await?
-        }
-        command(&mut s, "DATA\r\n", 354).await?;
-        Ok::<_, std::io::Error>(s)
-    })
+    let mut socket = timeout(
+        Duration::from_secs(5),
+        UnixStream::connect("/run/mail-review/delivery.sock"),
+    )
     .await
     .map_err(|_| failed())?
     .map_err(|_| failed())?;
-    // DATA 之后连接中断时，服务器有可能已接收。保留投递中标记，避免重试导致重复邮件。
-    let result = timeout(Duration::from_secs(30), async {
-        socket.get_mut().write_all(&smtp_body(raw)).await?;
-        reply(&mut socket).await
+    let mut answer = String::new();
+    let result = timeout(Duration::from_secs(75), async {
+        socket
+            .write_all(format!("[{log},{}]\n", raw.len()).as_bytes())
+            .await?;
+        socket.write_all(raw).await?;
+        BufReader::new(socket).read_line(&mut answer).await
     })
     .await;
-    match result {
-        Ok(Ok(200..=299)) => {
-            let _ = socket.get_mut().write_all(b"QUIT\r\n").await;
-            Ok(())
+    if matches!(result, Ok(Ok(_))) && answer.ends_with('\n') {
+        match answer.trim_end() {
+            "OK" => return Ok(()),
+            "ERROR" => return Err(failed()),
+            why if why.starts_with("DENIED ") => {
+                return Err(Error(StatusCode::BAD_GATEWAY, why[7..].into()));
+            }
+            _ => {}
         }
-        Ok(Ok(400..=599)) => Err(failed()),
-        _ => Err(Error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "未收到队列确认，请核对邮件队列后再处理".into(),
-        )),
     }
+    // Missing final acknowledgement: keep the reservation to prevent duplicates.
+    Err(Error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "未收到队列确认，请先核对邮件队列和投递日志".into(),
+    ))
 }
+
 pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
     let action = required(j, "操作")?;
     if !matches!(action, "放行" | "拒绝") {
@@ -3465,9 +3664,9 @@ pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
    let pending=if release&&!warning{
       let (raw,file)=original(c,record,&text(&row,"邮件原文路径"),true).await?;
       let from=text(&row,"发件人");
-      let from=if from.is_empty()||from=="<>"{String::new()}else{recipients(&from)?.remove(0)};
-      let to=recipients(required(&row,"收件人")?)?;
-      Some((from,to,raw,file))
+      if !from.is_empty() && from!="<>" { recipients(&from)?; }
+      recipients(required(&row,"收件人")?)?;
+      Some((raw,file))
    }else{None};
    let (kind,status)=if pending.is_some(){("放行投递中","等待确认")}else if release{("邮件审核放行",action)}else{("邮件审核拒绝",action)};
    let log=scalar(c,"INSERT INTO 邮件审计日志 (邮件id,操作类型,操作人,发件人,收件人,主题,触发规则,处理结果,详细信息,风险级别) VALUES (?,?,?,?,?,?,LEFT(?,255),?,?,?) RETURNING id",vec![record.to_string().into(),kind.into(),operator.into(),val(&row["发件人"]),val(&row["收件人"]),val(&row["主题"]),val(&row["触发规则"]),status.into(),note.as_str().into(),val(&row["风险级别"])]).await?;
@@ -3477,9 +3676,9 @@ pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
         Ok(data) => data,
         Err(e) => return finish(c, Err(e)).await,
     };
-    if let Some((from, to, raw, _)) = pending.as_ref() {
+    if let Some((raw, _)) = pending.as_ref() {
         c.batch_execute("COMMIT").await?;
-        if let Err(e) = send(from, to, raw).await {
+        if let Err(e) = send(log, raw).await {
             if e.0 == StatusCode::BAD_GATEWAY {
                 run(
                     c,
@@ -3493,7 +3692,7 @@ pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
         begin(c).await?;
     }
     let result=async{
-    if let Some((_,_,raw,_))=&pending{
+    if let Some((raw,_))=&pending{
        run(c,"UPDATE 邮件审计日志 SET 操作类型='邮件审核放行',处理结果='放行' WHERE id=?",vec![log.into()]).await?;
        run(c,"UPDATE 邮件收发记录 SET 邮件原始内容=?,邮件大小=? WHERE id=?",vec![archive(raw).into(),raw.len().into(),record.into()]).await?;
     }
@@ -3505,10 +3704,55 @@ pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
     Ok(())
  }.await;
     finish(c, result).await?;
-    if let Some((_, _, _, Some(file))) = pending {
+    if let Some((_, Some(file))) = pending {
         let _ = fs::remove_file(file).await;
     }
     Ok(msg(&format!("{action}成功"), J::Null))
+}
+
+// Reuse the same reservation, authorization recheck and queue acknowledgement
+// as a manual decision. Old holds and independent content holds stay manual.
+pub async fn expire(app: App) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let Ok(_guard) = app.transfer.try_read() else {
+            continue;
+        };
+        let Ok(mut c) = app.pool.get().await else {
+            continue;
+        };
+        let due = rows(
+            &mut c,
+            "SELECT id,到期动作 FROM 待审核邮件 p WHERE 审核状态='待审核'
+            AND 到期动作 IS NOT NULL AND 超时时间<=NOW()
+            AND NOT EXISTS (SELECT 1 FROM 邮件审计日志 l WHERE l.邮件id=p.邮件id
+                            AND l.操作类型='放行投递中')
+            ORDER BY 超时时间,id LIMIT 50",
+            vec![],
+        )
+        .await;
+        let Ok(due) = due else { continue };
+        for row in due {
+            let Some(n) = row["id"].as_u64() else {
+                continue;
+            };
+            let release = row["到期动作"] == "自动放行";
+            let actor = json!({"用户名":"系统定时审核"});
+            let request = json!({"操作": if release {"放行"} else {"拒绝"}, "审核意见":"已达规则设定的审核时限"});
+            if let Err(e) = decide(&mut c, n, &actor, &request).await {
+                eprintln!("定时审核 {n} 未完成 {}", e.0);
+                // A failed timed release requires manual review, never blind retries.
+                if release {
+                    let _ = run(
+                        &mut c,
+                        "UPDATE 待审核邮件 SET 到期动作=NULL WHERE id=? AND 审核状态='待审核'",
+                        vec![n.into()],
+                    )
+                    .await;
+                }
+            }
+        }
+    }
 }
 
 
@@ -3829,7 +4073,11 @@ pub async fn validate<'a>(c: &mut Conn, payload: &'a J, mode: Mode) -> Result<Pl
         if fields.is_empty()
             || rows.iter().any(|r| {
                 !r.as_object().is_some_and(|obj| {
-                    obj.len() == fields.len() && fields.iter().all(|k| obj.contains_key(k))
+                    let old_hold = table == "待审核邮件" && !obj.contains_key("到期动作");
+                    obj.len() + usize::from(old_hold) == fields.len()
+                        && fields
+                            .iter()
+                            .all(|k| obj.contains_key(k) || old_hold && k == "到期动作")
                 })
             })
         {
@@ -3900,6 +4148,10 @@ pub async fn apply(c: &mut Conn, mut plan: Plan<'_>) -> Result<J> {
                 let data=J::Array(chunk.to_vec());
                 c.execute(&sql,&[&data]).await?;
             }
+        }
+        // A restored hold must never send a second copy without an explicit review.
+        if changed.contains("待审核邮件") {
+            c.batch_execute("UPDATE 待审核邮件 SET 到期动作=NULL WHERE 到期动作 IS NOT NULL").await?;
         }
         c.batch_execute("SET CONSTRAINTS ALL IMMEDIATE").await?;
         for table in &changed {
