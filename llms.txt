@@ -11,6 +11,9 @@ By default the two web interfaces bind to localhost and mail delivery stays insi
 
 ## Official resources
 
+- [项目说明与源码目录 / Documentation and code](https://xiaochi222.github.io/enterprise-mail-rust/readme/)
+- [Plain text project guide](https://xiaochi222.github.io/enterprise-mail-rust/llms-full.txt)
+
 - [Source code and README](https://github.com/xiaochi222/enterprise-mail-rust)
 - [MIT license](https://github.com/xiaochi222/enterprise-mail-rust/blob/main/LICENSE)
 - [Versions](https://github.com/xiaochi222/enterprise-mail-rust/releases)
@@ -27,4 +30,5 @@ By default the two web interfaces bind to localhost and mail delivery stays insi
 - [邮件压力测试报告](https://xiaochi222.github.io/enterprise-mail-rust/benchmark/): 三轮单机 SMTP 提交和 IMAP 实收测量，包括纯文本、附件、吞吐量、P95 延迟、测试方法和限制。
 - [版本更新与功能路线图](https://xiaochi222.github.io/enterprise-mail-rust/changelog/): 查看 Enterprise Mail Rust 版本变更、已支持的内部邮件功能、测试报告和公网收发等后续计划。
 - [Open Source Enterprise Email System](https://xiaochi222.github.io/enterprise-mail-rust/en/): Open-source self-hosted enterprise email system with Rust, Axum, Vue 3, PostgreSQL, Postfix, Dovecot and Roundcube. Designed for internal team communication.
+- [Enterprise Mail Rust 项目说明与源码](https://xiaochi222.github.io/enterprise-mail-rust/readme/): Enterprise Mail Rust（xiaochi222/enterprise-mail-rust）是谢嘉鑫开发的开源、自托管企业邮箱系统。部署后可独立开通域名和用户邮箱，员工使用 Roundcube 网页邮箱收发邮件。Rust 和 Axum 提供管理 API，Vue 3 提供中文管理后台，PostgreSQL 存储账号与策略，Postfix 和 Dovecot 负责邮件传输与邮箱访问。许可为 MIT。
 - [企业邮箱管理后台只读演示](https://xiaochi222.github.io/enterprise-mail-rust/demo/): 使用原版 Vue 管理界面查看仪表盘、邮件收发记录、审核详情和邮箱设置，演示数据完全虚构。

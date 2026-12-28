@@ -1,0 +1,245 @@
+Enterprise Mail Rust  ·  安装与部署
+https://github.com/xiaochi222/enterprise-mail-rust
+Git commit af6cc9fa89dbf4e29a0fa3d5d31ae108f1224ff3
+Copyright © 2026 谢嘉鑫 · MIT
+
+MIT License
+
+Copyright (c) 2026 谢嘉鑫
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### Dockerfile
+### LICENSE
+### compose.yml
+
+
+========== Dockerfile ==========
+
+FROM roundcube/roundcubemail:1.6.x-apache AS webmail-source
+FROM postgres:16-bookworm AS database
+COPY --from=webmail-source /usr/src/roundcubemail/SQL/postgres.initial.sql /opt/mail/roundcube.sql
+COPY deploy/postgres/schema.sql /opt/mail/schema.sql
+COPY --chmod=0755 deploy/postgres/init.sh /docker-entrypoint-initdb.d/01-mail.sh
+
+FROM rust:1.90-slim-bookworm AS rust-build
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY src/ src/
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    cargo build --release --locked && \
+    cp target/release/mail-admin /usr/local/bin/mail-admin
+
+FROM node:22-bookworm-slim AS ui-build
+WORKDIR /web
+COPY frontend/package*.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get -o Acquire::Retries=3 update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates curl openssl tzdata && rm -rf /var/lib/apt/lists/*
+
+FROM runtime AS mail-deps
+RUN apt-get -o Acquire::Retries=3 update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    postfix postfix-pgsql dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-pgsql \
+    python3 python3-psycopg2 supervisor procps && \
+    rm -rf /var/lib/apt/lists/* && groupadd -g 5000 vmail && \
+    useradd -u 5000 -g vmail -d /var/mail/vhosts -s /usr/sbin/nologin vmail
+
+FROM mail-deps AS mailserver
+COPY --from=rust-build /usr/local/bin/mail-admin /usr/local/bin/mail-activity
+COPY deploy/mail_hook.py /usr/local/bin/mail_hook.py
+COPY deploy/mail/ /opt/mail/
+COPY deploy/login-log.conf /etc/supervisor/conf.d/mail-activity.conf
+ENTRYPOINT ["/bin/sh", "/opt/mail/entrypoint.sh"]
+
+FROM runtime AS api
+WORKDIR /srv/mail
+COPY --from=rust-build /usr/local/bin/mail-admin /usr/local/bin/mail-admin
+COPY --from=ui-build /web/dist ./dist
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/mail-admin"]
+
+
+========== LICENSE ==========
+
+MIT License
+
+Copyright (c) 2026 谢嘉鑫
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+========== compose.yml ==========
+
+name: ${RUST_MAIL_PROJECT:-enterprise-mail-rust-pg}
+x-db: &database
+  PGHOST: postgres
+  PGPORT: "5432"
+  PGDATABASE: mail
+  TZ: Asia/Shanghai
+x-health: &health
+  interval: 5s
+  timeout: 5s
+  retries: 36
+  start_period: 15s
+
+services:
+  init:
+    image: debian:bookworm-slim
+    network_mode: none
+    command: ["/bin/sh", "/init.sh"]
+    volumes:
+      - ./deploy/init-secrets.sh:/init.sh:ro
+      - pg_secret:/keys/postgres
+      - api_secret:/keys/api
+      - mail_secret:/keys/mail
+      - web_secret:/keys/web
+
+  postgres:
+    build:
+      context: .
+      target: database
+    environment:
+      POSTGRES_DB: mail
+      POSTGRES_PASSWORD_FILE: /run/keys/root
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8 --auth-host=scram-sha-256"
+      TZ: Asia/Shanghai
+    command: ["postgres", "-c", "timezone=Asia/Shanghai"]
+    depends_on:
+      init: { condition: service_completed_successfully }
+    volumes:
+      - db:/var/lib/postgresql/data
+      - pg_secret:/run/keys:ro
+    networks: [mail]
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/keys/app) psql -h 127.0.0.1 -U mail -d mail -Atqc 'SELECT ga_enabled FROM 管理员 LIMIT 1' >/dev/null"]
+
+  api:
+    build:
+      context: .
+      target: api
+    environment:
+      <<: *database
+    depends_on:
+      postgres: { condition: service_healthy }
+    volumes:
+      - api_secret:/run/keys:ro
+      - uploads:/app/uploads
+      - maildir:/app/mail-storage
+      - audit:/app/audit-storage
+      - spool:/var/spool/mail_audit
+      - dkim:/etc/opendkim/keys
+      - backups:/backups
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+    networks: [mail, entry]
+    ports: ["127.0.0.1:${RUST_MAIL_PORT:-24183}:8000"]
+
+  mailserver:
+    build:
+      context: .
+      target: mailserver
+    hostname: mail.local.test
+    environment:
+      <<: *database
+    depends_on:
+      postgres: { condition: service_healthy }
+    volumes:
+      - mail_secret:/run/keys:ro
+      - maildir:/var/mail/vhosts
+      - audit:/var/mail/audit-storage
+      - spool:/var/spool/mail_audit
+      - postfix:/var/spool/postfix
+      - tls:/etc/mail-tls
+      - public_ca:/var/mail-ca
+    networks: [mail]
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "kill -0 $$(cat /var/spool/postfix/pid/master.pid) && doveadm service status imap-login && pgrep -x mail-activity >/dev/null"]
+
+  roundcube:
+    image: roundcube/roundcubemail:1.6.x-apache
+    entrypoint: ["/bin/sh", "/start-webmail.sh"]
+    environment:
+      TZ: Asia/Shanghai
+      ROUNDCUBEMAIL_DB_TYPE: pgsql
+      ROUNDCUBEMAIL_DB_HOST: postgres
+      ROUNDCUBEMAIL_DB_USER: webmail
+      ROUNDCUBEMAIL_DB_NAME: mail
+      ROUNDCUBEMAIL_DEFAULT_HOST: ssl://mailserver
+      ROUNDCUBEMAIL_DEFAULT_PORT: "993"
+      ROUNDCUBEMAIL_SMTP_SERVER: tls://mailserver
+      ROUNDCUBEMAIL_SMTP_PORT: "587"
+      ROUNDCUBEMAIL_UPLOAD_MAX_FILESIZE: 32M
+    volumes:
+      - web_secret:/run/keys:ro
+      - ./deploy/start-webmail.sh:/start-webmail.sh:ro
+      - uploads:/var/www/html/public_html/branding:ro
+      - public_ca:/var/mail-ca:ro
+      - ./deploy/roundcube.inc.php:/var/roundcube/config/mail.inc.php:ro
+    depends_on:
+      mailserver: { condition: service_healthy }
+    networks: [mail, entry]
+    ports: ["127.0.0.1:${RUST_WEBMAIL_PORT:-28098}:80"]
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "php -r 'exit(str_contains((string)@file_get_contents(\"http://127.0.0.1/\"), \"_user\") ? 0 : 1);'"]
+
+volumes:
+  pg_secret:
+  api_secret:
+  web_secret:
+  mail_secret:
+  db:
+  maildir:
+  audit:
+  spool:
+  postfix:
+  dkim:
+  tls:
+  public_ca:
+  backups:
+  uploads:
+networks:
+  mail: { internal: true }
+  entry: { driver: bridge }

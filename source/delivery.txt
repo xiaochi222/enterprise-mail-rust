@@ -1,0 +1,2003 @@
+Enterprise Mail Rust  ·  邮件投递与数据库
+https://github.com/xiaochi222/enterprise-mail-rust
+Git commit af6cc9fa89dbf4e29a0fa3d5d31ae108f1224ff3
+Copyright © 2026 谢嘉鑫 · MIT
+
+MIT License
+
+Copyright (c) 2026 谢嘉鑫
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### deploy/init-secrets.sh
+### deploy/login-log.conf
+### deploy/mail/dovecot.conf
+### deploy/mail/entrypoint.sh
+### deploy/mail/main.cf
+### deploy/mail/services.cf
+### deploy/mail/supervisor.conf
+### deploy/mail_hook.py
+### deploy/postgres/init.sh
+### deploy/postgres/schema.sql
+### deploy/roundcube.inc.php
+### deploy/start-webmail.sh
+
+
+========== deploy/init-secrets.sh ==========
+
+#!/bin/sh
+# 只在首次启动时创建凭据。数据库卷和凭据卷应成套备份。
+set -eu
+umask 077
+generate() {
+    path="$1"
+    if [ ! -s "$path" ]; then
+        if [ -e /keys/postgres/initialized ]; then
+            echo "Missing credential $path. Restore the original secret volume." >&2
+            exit 1
+        fi
+        od -An -N "$2" -tx1 /dev/urandom | tr -d ' \n' > "$path.tmp"
+        test "$(wc -c < "$path.tmp")" -eq "$(($2 * 2))"
+        mv "$path.tmp" "$path"
+    fi
+}
+for key in root app router hook web; do
+    generate "/keys/postgres/$key" 24
+    chown 999:999 "/keys/postgres/$key"
+    chmod 0400 "/keys/postgres/$key"
+done
+generate /keys/api/admin 16
+generate /keys/web/session 12
+install -m 0400 /keys/postgres/app /keys/api/app
+install -m 0400 /keys/postgres/router /keys/mail/router
+install -m 0400 /keys/postgres/hook /keys/mail/hook
+install -m 0440 -g 33 /keys/postgres/web /keys/web/web
+chgrp 33 /keys/web/session
+chmod 0440 /keys/web/session
+touch /keys/postgres/initialized
+
+
+========== deploy/login-log.conf ==========
+
+
+[program:mail-activity]
+command=/usr/local/bin/mail-activity --collect-logins
+priority=8
+startsecs=1
+autorestart=true
+stopasgroup=true
+killasgroup=true
+stderr_logfile=/var/log/mail-activity.err
+stderr_logfile_maxbytes=1MB
+stderr_logfile_backups=2
+
+
+========== deploy/mail/dovecot.conf ==========
+
+protocols = imap pop3 lmtp
+listen = *
+hostname = mail.local.test
+log_path = /var/log/dovecot-errors.log
+info_log_path = /var/log/dovecot-info.log
+auth_mechanisms = plain login
+auth_username_format = %Lu
+disable_plaintext_auth = yes
+auth_verbose = yes
+auth_debug_passwords = no
+ssl = required
+ssl_cert = </etc/mail-tls/cert.pem
+ssl_key = </etc/mail-tls/key.pem
+mail_uid = vmail
+mail_gid = vmail
+mail_home = /var/mail/vhosts/%d/%n
+mail_location = maildir:~/Maildir
+first_valid_uid = 5000
+last_valid_uid = 5000
+recipient_delimiter = +
+namespace inbox {
+  inbox = yes
+  separator = /
+  mailbox Sent {
+    special_use = \Sent
+    auto = subscribe
+  }
+  mailbox Drafts {
+    special_use = \Drafts
+    auto = subscribe
+  }
+  mailbox Trash {
+    special_use = \Trash
+    auto = subscribe
+  }
+  mailbox Junk {
+    special_use = \Junk
+    auto = subscribe
+  }
+}
+passdb {
+  driver = sql
+  args = /etc/dovecot/mail-sql.conf.ext
+}
+userdb {
+  driver = sql
+  args = /etc/dovecot/mail-sql.conf.ext
+}
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+
+
+========== deploy/mail/entrypoint.sh ==========
+
+#!/bin/sh
+set -eu
+router_password=$(cat /run/keys/router)
+case "$router_password" in
+    ''|*[!0-9a-f]*) echo "Invalid database credential" >&2; exit 1 ;;
+esac
+install -d -m 0750 -o vmail -g vmail /var/spool/postfix/mail_hook_logs
+chown vmail:vmail /var/mail/vhosts /var/mail/audit-storage /var/spool/mail_audit
+touch /var/log/dovecot-info.log /var/log/mail.log
+chmod 0600 /var/log/dovecot-info.log /var/log/mail.log
+install -d -m 0700 /etc/mail-tls
+install -d -m 0755 /var/mail-ca
+if [ ! -s /etc/mail-tls/key.pem ] || ! openssl x509 -in /etc/mail-tls/cert.pem -checkend 86400 -noout 2>/dev/null; then
+    openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
+        -subj '/CN=mailserver' -addext 'subjectAltName=DNS:mailserver,DNS:mail.local.test' \
+        -keyout /etc/mail-tls/key.pem -out /etc/mail-tls/cert.pem 2>/dev/null
+fi
+install -m 0644 /etc/mail-tls/cert.pem /var/mail-ca/cert.pem
+cp /opt/mail/dovecot.conf /etc/dovecot/dovecot.conf
+cp /opt/mail/main.cf /etc/postfix/main.cf
+cp /opt/mail/supervisor.conf /etc/supervisor/conf.d/mail.conf
+
+# 所有数据库配置在容器内启动时创建，凭据不进入镜像。
+umask 077
+install -o root -g vmail -m 0640 /run/keys/hook /run/mail-hook-password
+cat > /etc/dovecot/mail-sql.conf.ext <<EOF
+driver = pgsql
+connect = host=postgres dbname=mail user=mailrouter password=$router_password
+default_pass_scheme = CRYPT
+password_query = SELECT address AS "user", password_hash AS password FROM active_mailboxes WHERE address=lower('%u')
+user_query = SELECT 5000 AS uid, 5000 AS gid FROM active_mailboxes WHERE address=lower('%u')
+EOF
+chgrp dovecot /etc/dovecot/mail-sql.conf.ext
+chmod 0640 /etc/dovecot/mail-sql.conf.ext
+
+make_map() {
+    filename="/etc/postfix/$1.cf"
+    cat > "$filename" <<EOF
+hosts = postgres
+user = mailrouter
+password = $router_password
+dbname = mail
+query = $2
+EOF
+    chgrp postfix "$filename"
+    chmod 0640 "$filename"
+}
+make_map domains "SELECT 1 FROM mail_domains WHERE domain=lower('%s')"
+make_map mailboxes "SELECT 1 FROM active_mailboxes WHERE address=lower('%s')"
+make_map aliases "SELECT destination FROM mail_aliases WHERE address=lower('%s') AND forward_enabled=1"
+make_map groups "SELECT destination FROM mail_groups WHERE address=lower('%s')"
+make_map owners "SELECT address FROM active_mailboxes WHERE address=lower('%s') UNION SELECT destination FROM mail_aliases WHERE address=lower('%s') AND send_enabled=1"
+unset router_password
+umask 022
+
+# 每次重启都以镜像自带服务表为基准，禁用默认的 25 端口。
+if [ ! -f /etc/postfix/master.cf.base ]; then
+    cp /etc/postfix/master.cf /etc/postfix/master.cf.base
+fi
+cp /etc/postfix/master.cf.base /etc/postfix/master.cf
+postconf -MX smtp/inet
+cat /opt/mail/services.cf >> /etc/postfix/master.cf
+exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf
+
+
+========== deploy/mail/main.cf ==========
+
+compatibility_level = 3.6
+myhostname = mail.local.test
+myorigin = $myhostname
+mydestination = localhost
+inet_interfaces = all
+inet_protocols = ipv4
+mynetworks = 127.0.0.0/8
+recipient_delimiter = +
+smtpd_banner = $myhostname ESMTP
+biff = no
+append_dot_mydomain = no
+maillog_file = /var/log/mail.log
+message_size_limit = 52428800
+mailbox_size_limit = 0
+# 仅允许内部域名之间投递，禁止外部中继。
+default_transport = error:external delivery disabled
+relay_transport = error:external relay disabled
+smtpd_relay_restrictions = reject_unauth_destination
+smtpd_recipient_restrictions = reject_unlisted_recipient, permit_sasl_authenticated, reject
+smtpd_sender_login_maps = proxy:pgsql:/etc/postfix/owners.cf
+smtpd_sender_restrictions = reject_sender_login_mismatch
+smtpd_sasl_type = dovecot
+smtpd_sasl_path = private/auth
+smtpd_sasl_auth_enable = yes
+smtpd_tls_security_level = encrypt
+smtpd_tls_auth_only = yes
+smtpd_tls_cert_file = /etc/mail-tls/cert.pem
+smtpd_tls_key_file = /etc/mail-tls/key.pem
+virtual_mailbox_domains = proxy:pgsql:/etc/postfix/domains.cf
+virtual_mailbox_maps = proxy:pgsql:/etc/postfix/mailboxes.cf
+virtual_alias_maps = proxy:pgsql:/etc/postfix/aliases.cf, proxy:pgsql:/etc/postfix/groups.cf
+virtual_transport = lmtp:unix:private/dovecot-lmtp
+mailhook_destination_recipient_limit = 1
+
+
+========== deploy/mail/services.cf ==========
+
+# 原始收件地址先经邮件钩子，再由重新注入端口展开别名和分发组。
+submission inet n - n - - smtpd
+  -o syslog_name=postfix/submission
+  -o content_filter=mailhook:dummy
+  -o receive_override_options=no_address_mappings
+mailhook unix - n n - 10 pipe
+  flags=Rq user=vmail null_sender=<> argv=/usr/bin/python3 /usr/local/bin/mail_hook.py smtp ${sender} ${recipient}
+# 仅用于本机过滤器和同一内部网络的审核服务，不得映射至宿主机。
+10026 inet n - n - - smtpd
+  -o content_filter=
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_tls_security_level=none
+  -o smtpd_sender_restrictions=
+  -o smtpd_recipient_restrictions=reject_unlisted_recipient,reject_unauth_destination
+
+
+========== deploy/mail/supervisor.conf ==========
+
+[program:dovecot]
+command=/usr/sbin/dovecot -F
+priority=10
+autorestart=true
+stopasgroup=true
+killasgroup=true
+stderr_logfile=/var/log/dovecot-start.log
+
+[program:postfix]
+command=/usr/sbin/postfix start-fg
+priority=20
+autorestart=true
+stopasgroup=true
+killasgroup=true
+stderr_logfile=/var/log/postfix-start.log
+
+
+========== deploy/mail_hook.py ==========
+
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+邮件服务器钩子 - 自动记录邮件收发
+用于Postfix/Dovecot邮件服务器,自动捕获所有收发邮件并记录到数据库
+"""
+
+import sys
+import os
+
+# 设置默认编码
+os.environ['PYTHONIOENCODING'] = 'utf-8'
+
+import email
+import json
+from email.parser import BytesParser
+from email.utils import getaddresses
+import base64
+import smtplib
+import re
+from email.policy import default
+import psycopg2
+from datetime import datetime
+import socket
+import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+
+def report_pipe_error(message):
+    """The pipe reader may close early. A diagnostic must not change the exit status."""
+    try:
+        os.write(2, message.encode('utf-8', errors='replace')[:600] + b'\n')
+    except OSError:
+        pass
+
+# Postfix reserves pipe output for the delivery result; write diagnostics to a file.
+logging.raiseExceptions = False
+debug_logger = logging.getLogger('mail_hook_debug')
+debug_logger.propagate = False
+try:
+    DEBUG_LOG_FILE = '/var/spool/postfix/mail_hook_logs/debug.log'
+    debug_logger.setLevel(logging.WARNING)
+    handler = RotatingFileHandler(DEBUG_LOG_FILE, maxBytes=10*1024*1024, backupCount=3)
+    handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
+    debug_logger.addHandler(handler)
+except Exception as e:
+    report_pipe_error(f"[警告] 初始化调试日志失败: {e}")
+    debug_logger.addHandler(logging.NullHandler())
+
+# Postfix 会清理环境。钩子只读取本容器为 vmail 准备的独立凭据。
+def get_db():
+    return psycopg2.connect(
+        host="postgres", port=5432, user="mailhook", dbname="mail",
+        password=Path("/run/mail-hook-password").read_text(encoding="ascii").strip(),
+        connect_timeout=8, application_name="mailhook",
+    )
+
+def get_email_size(msg):
+    """获取邮件大小(字节)"""
+    try:
+        return len(msg.as_bytes())
+    except:
+        # 如果as_bytes()失败(通常是编码问题),使用as_string()
+        return len(msg.as_string().encode('utf-8'))
+
+def get_attachments_info(msg):
+    """获取附件信息"""
+    attachments = []
+    attachment_count = 0
+
+    for part in msg.walk():
+        if part.get_content_maintype() == 'multipart':
+            continue
+
+        # 检查是否是附件（通过多种方式判断）
+        content_disposition = part.get('Content-Disposition', '')
+        filename = part.get_filename()
+
+        # 1. 有Content-Disposition且包含attachment
+        # 2. 或者有filename
+        is_attachment = False
+        if 'attachment' in content_disposition.lower():
+            is_attachment = True
+        elif filename:
+            # 即使没有attachment，但有filename也认为是附件
+            is_attachment = True
+
+        if not is_attachment:
+            continue
+
+        if filename:
+            attachment_count += 1
+            # 获取文件扩展名和类型
+            file_ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+            content_type = part.get_content_type() or 'application/octet-stream'
+
+            try:
+                payload = part.get_payload(decode=True)
+                file_size = len(payload) if payload else 0
+            except:
+                file_size = 0
+
+            debug_logger.debug(f"[附件检测] 发现附件: {filename}, 类型: {content_type}, 大小: {file_size}")
+
+            attachments.append({
+                '附件名称': filename,
+                '附件类型': content_type,
+                '附件大小': file_size,
+                '文件扩展名': file_ext
+            })
+
+    debug_logger.debug(f"[附件检测] 共检测到 {attachment_count} 个附件")
+    return attachment_count, json.dumps(attachments, ensure_ascii=False) if attachments else None
+
+def get_email_body(msg):
+    """Decode the declared character set of the plain-text or HTML body."""
+    import html
+
+    part = msg.get_body(preferencelist=('plain', 'html'))
+    if part is None:
+        return '', 'text'
+    payload = part.get_payload(decode=True) or b''
+    try:
+        body = payload.decode(part.get_content_charset() or 'utf-8', errors='replace')
+    except LookupError:
+        body = payload.decode('utf-8', errors='replace')
+    if part.get_content_type() == 'text/html':
+        return html.unescape(re.sub(r'<[^>]+>', ' ', body)), 'html'
+    return body, 'text'
+
+
+def extract_email_info(raw_email, direction="发送"):
+    """从原始邮件中提取信息"""
+    if isinstance(raw_email, str):
+        raw_email = raw_email.encode('utf-8')
+    msg = BytesParser(policy=default).parsebytes(raw_email)
+    try:
+        archived = raw_email.decode('utf-8')
+    except UnicodeDecodeError:
+        archived = '!mail-system-base64!\n' + base64.b64encode(raw_email).decode('ascii')
+
+    # 基本信息
+    sender = msg.get('From', '')
+    recipients = msg.get('To', '')
+    cc = msg.get('Cc', '')
+    bcc = msg.get('Bcc', '')
+    subject = msg.get('Subject', '无主题')
+    message_id = msg.get('Message-ID', '')
+
+    # 邮件大小和附件
+    email_size = len(raw_email)
+    attachment_count, attachment_list = get_attachments_info(msg)
+
+    debug_logger.debug(f"[邮件解析] 附件数量: {attachment_count}, 附件列表: {attachment_list}")
+
+    # 邮件正文
+    body, body_type = get_email_body(msg)
+
+    # 邮件头信息
+    headers = {
+        'Message-ID': message_id,
+        'Subject': subject,
+        'From': sender,
+        'To': recipients,
+        'Date': msg.get('Date', ''),
+        'Content-Type': msg.get('Content-Type', '')
+    }
+
+    result = {
+        '发件人': sender,
+        '收件人': recipients,
+        '抄送人': cc if cc else None,
+        '密送人': bcc if bcc else None,
+        '邮件主题': subject,
+        '邮件大小': email_size,
+        '附件数量': attachment_count,
+        '附件列表': attachment_list,
+        '是否包含附件': 1 if attachment_count > 0 else 0,
+        '邮件正文': body,
+        '邮件正文类型': body_type,
+        '邮件头信息': json.dumps(headers, ensure_ascii=False),
+        '邮件原始内容': archived,
+        '邮件内容摘要': body[:200] if body else None
+    }
+
+    debug_logger.debug(f"[邮件解析] 返回email_info, 附件列表字段: {result['附件列表']}")
+    return result
+
+def get_account_id(email_address):
+    """根据邮箱地址获取账号ID"""
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM 邮箱账号凭证 WHERE 邮箱地址 = %s", (email_address,))
+        result = cursor.fetchone()
+        return result[0] if result else None
+    finally:
+        cursor.close()
+        conn.close()
+
+def check_sensitive_words(text):
+    """
+    检查文本中的敏感词
+    返回: (风险等级, 匹配的敏感词列表, 最高处理动作)
+    """
+    if not text:
+        return '无', [], None
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    try:
+        # 获取所有启用的敏感词规则
+        cursor.execute("""
+            SELECT 关键词, 风险级别, 处理动作
+            FROM 敏感词库
+            WHERE 状态 = 1 AND 规则类型 = '敏感词'
+        """)
+        sensitive_words = cursor.fetchall()
+
+        matched_words = []
+        max_risk_level = '无'
+        max_action = None
+
+        # 风险等级排序
+        risk_levels = {'无': 0, '低': 1, '中': 2, '高': 3, '严重': 4}
+        actions = {'告警': 1, '审核': 2, '拦截': 3}
+
+        # 检查每个敏感词
+        for word, risk, action in sensitive_words:
+            if word in text:
+                matched_words.append({
+                    'keyword': word,
+                    'risk_level': risk,
+                    'action': action
+                })
+
+                # 更新最高风险等级
+                if risk_levels.get(risk, 0) > risk_levels.get(max_risk_level, 0):
+                    max_risk_level = risk
+
+                # 更新最高处理动作
+                if not max_action or actions.get(action, 0) > actions.get(max_action, 0):
+                    max_action = action
+
+        return max_risk_level, matched_words, max_action
+
+    except Exception as e:
+        raise RuntimeError('读取敏感词规则失败') from e
+    finally:
+        cursor.close()
+        conn.close()
+
+def check_attachment_filters(attachments_info, attachment_count, total_size):
+    """
+    检查附件是否触发过滤规则
+    参数:
+        attachments_info: 附件信息列表 [{'filename': 'xxx.pdf', 'size': 1024}, ...]
+        attachment_count: 附件数量
+        total_size: 附件总大小(字节)
+    返回: (风险等级, 匹配的规则列表, 最高处理动作)
+    """
+    if not attachments_info:
+        attachments_info = []
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    try:
+        # 获取所有启用的附件过滤规则（状态=1表示启用，NULL也视为启用）
+        cursor.execute("""
+            SELECT 关键词, 风险级别, 处理动作, 附件过滤条件
+            FROM 敏感词库
+            WHERE (状态 = 1 OR 状态 IS NULL) AND 规则类型 = '附件过滤'
+        """)
+        filter_rules = cursor.fetchall()
+
+        debug_logger.debug(f"[附件过滤] 找到 {len(filter_rules)} 条附件过滤规则")
+
+        matched_rules = []
+        max_risk_level = '无'
+        max_action = None
+
+        # 风险等级排序
+        risk_levels = {'无': 0, '低': 1, '中': 2, '高': 3, '严重': 4}
+        actions = {'告警': 1, '审核': 2, '拦截': 3}
+
+        # 检查每个过滤规则
+        for rule_name, risk, action, filter_condition_json in filter_rules:
+            debug_logger.debug(f"[附件过滤] 检查规则: {rule_name}, 风险级别: {risk}, 处理动作: {action}")
+            try:
+                filter_condition = filter_condition_json or {}
+                filter_type = filter_condition.get('filter_type')
+
+                matched = False
+                match_detail = ""
+
+                # 1. 检查是否有附件
+                if filter_type == 'has_attachment':
+                    if attachment_count > 0:
+                        matched = True
+                        match_detail = f"包含{attachment_count}个附件"
+
+                # 2. 检查附件扩展名
+                elif filter_type == 'extension':
+                    extensions = filter_condition.get('extensions', [])
+                    matched_files = []
+                    for att in attachments_info:
+                        # 兼容新旧字段名
+                        filename = att.get('附件名称') or att.get('filename', '')
+                        # 获取文件扩展名(小写)
+                        ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+                        if ext in [e.lower() for e in extensions]:
+                            matched = True
+                            matched_files.append(filename)
+
+                    if matched:
+                        match_detail = f"包含{len(matched_files)}个匹配文件: {', '.join(matched_files[:3])}"
+                        if len(matched_files) > 3:
+                            match_detail += f" 等{len(matched_files)}个文件"
+
+                # 3. 检查附件大小
+                elif filter_type == 'size':
+                    max_size_mb = filter_condition.get('max_size_mb', 0)
+                    if max_size_mb > 0 and total_size > max_size_mb * 1024 * 1024:
+                        matched = True
+                        match_detail = f"附件总大小{total_size / 1024 / 1024:.2f}MB，超过限制{max_size_mb}MB"
+
+                # 4. 检查附件数量
+                elif filter_type == 'count':
+                    max_count = filter_condition.get('max_count', 0)
+                    if max_count > 0 and attachment_count > max_count:
+                        matched = True
+                        match_detail = f"附件数量{attachment_count}个，超过限制{max_count}个"
+
+                # 如果匹配，添加到结果
+                if matched:
+                    matched_rules.append({
+                        'keyword': rule_name,
+                        'risk_level': risk,
+                        'action': action,
+                        'detail': match_detail
+                    })
+
+                    debug_logger.debug(f"[附件过滤] 规则匹配! {rule_name}: {match_detail}")
+
+                    # 更新最高风险等级
+                    if risk_levels.get(risk, 0) > risk_levels.get(max_risk_level, 0):
+                        max_risk_level = risk
+
+                    # 更新最高处理动作
+                    if not max_action or actions.get(action, 0) > actions.get(max_action, 0):
+                        max_action = action
+
+            except Exception as e:
+                debug_logger.debug(f"[附件过滤] 规则检查失败 ({rule_name}): {e}")
+                continue
+
+        debug_logger.debug(f"[附件过滤] 检测完成: 风险={max_risk_level}, 动作={max_action}, 匹配数={len(matched_rules)}")
+        return max_risk_level, matched_rules, max_action
+
+    except Exception as e:
+        raise RuntimeError('读取附件规则失败') from e
+    finally:
+        cursor.close()
+        conn.close()
+
+def check_blackwhitelist_rules(sender, recipients, direction):
+    """Apply outgoing rules to local senders and incoming rules to local recipients."""
+    conn = get_db()
+    try:
+        with conn.cursor() as cursor:
+            for target in [addr.strip() for addr in recipients.split(',') if addr.strip()]:
+                pairs = [('接收', target, sender)]
+                if direction == '发送':
+                    pairs.insert(0, ('发送', sender, target))
+                for rule_direction, owner, remote in pairs:
+                    cursor.execute("""
+                        SELECT r.规则名称, r.控制模式
+                        FROM 邮箱账号黑白名单规则 r
+                        LEFT JOIN 邮箱账号凭证 a ON a.邮箱地址 = %s
+                        LEFT JOIN 企业域名 d ON d.域名 = %s
+                        WHERE r.状态 = 1 AND r.控制方向 IN (%s, '双向')
+                          AND (a.id IS NOT NULL OR d.id IS NOT NULL)
+                          AND (r.应用对象类型 = '全部邮箱'
+                               OR (r.应用对象类型 = '域名' AND r.应用对象id = d.id)
+                               OR (r.应用对象类型 = '邮箱账号' AND r.应用对象id = a.id))
+                          AND ((r.控制模式 = '黑名单') = EXISTS (
+                              SELECT 1 FROM 邮箱账号列表 l WHERE l.规则id = r.id AND l.邮箱地址 = %s))
+                        ORDER BY r.id LIMIT 1
+                    """, (owner, owner.rpartition('@')[2], rule_direction, remote))
+                    match = cursor.fetchone()
+                    if match:
+                        name, mode = match
+                        return True, f"{rule_direction}{mode}: {remote}", name
+        return False, None, None
+    finally:
+        conn.close()
+
+
+def create_audit_record(cursor, mail_id, matched_words, risk_level, action, email_info, raw_email, held):
+    """创建待审核邮件记录"""
+    # 构建触发原因（区分敏感词和附件过滤）
+    trigger_parts = []
+    for rule in matched_words:
+        category = {'blackwhitelist': '邮箱黑白名单', 'group': '分发组审核'}.get(
+            rule.get('type'), '附件过滤' if rule.get('detail') else '敏感词')
+        trigger_parts.append(f"{category}: {rule['keyword']}" + (f"({rule['detail']})" if rule.get('detail') else ''))
+    trigger_reason = '检测到 ' + '；'.join(trigger_parts) if trigger_parts else '未知触发原因'
+
+    # 获取默认审核人(可以配置为管理员邮箱)
+    default_auditor = next((r['auditor'] for r in matched_words if r.get('auditor')), "admin@" + os.environ.get("MAIL_DOMAIN", "localhost"))
+
+    # 计算超时时间(24小时后)
+    import datetime
+    timeout = datetime.datetime.now() + datetime.timedelta(hours=24)
+
+    mail_file_path = None
+    if held:
+        if not raw_email:
+            raise ValueError("缺少待审核邮件原文")
+        mail_dir = '/var/spool/mail_audit'
+        os.makedirs(mail_dir, exist_ok=True)
+        mail_file_path = os.path.join(mail_dir, f"mail_{mail_id}.eml")
+        with open(mail_file_path, 'wb') as spool:
+            spool.write(raw_email if isinstance(raw_email, bytes) else raw_email.encode('utf-8'))
+
+    # 插入待审核记录
+    sql = """
+        INSERT INTO 待审核邮件
+        (邮件id, 发件人, 收件人, 抄送, 主题, 正文摘要, 邮件大小,
+         审核人邮箱, 审核状态, 超时时间, 审核意见, 邮件原文路径, 附件信息, 风险级别, 触发规则)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """
+
+    # 构建审核意见(包含触发原因和处理建议)
+    suggestion = {
+        '拦截': '建议拦截,不允许发送',
+        '审核': '需要人工审核',
+        '告警': '已记录告警，未扣留邮件'
+    }.get(action, '需要人工审核')
+
+    audit_note = f"{trigger_reason}\n风险等级: {risk_level}\n处理建议: {suggestion}"
+
+    # 构建触发规则文本
+    trigger_rules_text = ', '.join([w['keyword'] for w in matched_words])
+
+    # 获取附件信息
+    attachment_info = email_info.get('附件列表', None)
+    debug_logger.debug(f"[审核记录] 邮件ID={mail_id}, 附件信息={attachment_info}")
+
+    # 确保触发规则不为空
+    if not trigger_rules_text:
+        trigger_rules_text = ', '.join([w['keyword'] for w in matched_words]) if matched_words else ''
+
+    debug_logger.debug(f"[审核记录] 触发规则={trigger_rules_text}, 邮件原文路径={mail_file_path}")
+
+    values = (
+        str(mail_id),  # 邮件id
+        email_info.get('发件人', ''),
+        email_info.get('收件人', ''),
+        email_info.get('抄送人', ''),
+        (email_info.get('邮件主题') or '无主题')[:500],
+        email_info.get('邮件内容摘要', '')[:200] if email_info.get('邮件内容摘要') else '',
+        email_info.get('邮件大小', 0),
+        default_auditor,  # 审核人邮箱
+        "待审核" if held else "已放行",
+        timeout,  # 超时时间
+        audit_note,  # 审核意见
+        mail_file_path,  # 邮件原文路径
+        attachment_info,  # 附件信息（JSON格式）
+        risk_level,  # 风险级别
+        trigger_rules_text[:255]  # 触发规则
+    )
+
+    cursor.execute(sql, values)
+
+
+def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=None, server_ip=None, raw_email=None, awaiting_smtp=False):
+    """保存邮件记录到数据库"""
+    if debug_logger:
+        debug_logger.info(f"===== save_mail_record 开始 =====")
+        debug_logger.info(f"发件人: {email_info.get('发件人')}")
+        debug_logger.info(f"收件人: {email_info.get('收件人')}")
+        debug_logger.info(f"方向: {direction}")
+
+    debug_logger.debug(f"[邮件记录] save_mail_record 开始执行: direction={direction}, protocol={protocol}")
+    debug_logger.debug(f"[邮件记录] 发件人={email_info.get('发件人')}, 收件人={email_info.get('收件人')}")
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    try:
+        # 获取账号ID
+        if direction == "发送":
+            account_id = get_account_id(email_info['发件人'])
+        else:
+            # 接收邮件时,查找收件人中的第一个本地账号
+            recipients = email_info['收件人'].split(',')
+            account_id = None
+            for recipient in recipients:
+                recipient = recipient.strip()
+                account_id = get_account_id(recipient)
+                if account_id:
+                    break
+
+        # 获取服务器IP
+        if not server_ip:
+            server_ip = socket.gethostbyname(socket.gethostname())
+
+        # 敏感词检测
+        mail_content = f"{email_info['邮件主题']} {email_info['邮件正文']}"
+        risk_level, matched_words, max_action = check_sensitive_words(mail_content)
+
+        # 附件过滤检测
+        attachment_risk = '无'
+        attachment_matched = []
+        attachment_action = None
+
+        if email_info['是否包含附件']:
+            # 解析附件信息
+            attachments_list = []
+            total_attachment_size = 0
+            if email_info['附件列表']:
+                try:
+                    attachments_list = json.loads(email_info['附件列表'])
+                    # 兼容新旧字段名
+                    total_attachment_size = sum(att.get('附件大小', att.get('size', 0)) for att in attachments_list)
+                    debug_logger.debug(f"[附件过滤] 附件列表: {attachments_list}")
+                    debug_logger.debug(f"[附件过滤] 附件总大小: {total_attachment_size} 字节")
+                except Exception as e:
+                    debug_logger.debug(f"[附件过滤] 解析附件列表失败: {e}")
+                    pass
+
+            # 执行附件过滤检测
+            attachment_risk, attachment_matched, attachment_action = check_attachment_filters(
+                attachments_list,
+                email_info['附件数量'],
+                total_attachment_size
+            )
+
+            # 合并附件过滤结果到敏感词检测结果
+            if attachment_matched:
+                debug_logger.debug(f"[邮件记录] 附件过滤匹配: {len(attachment_matched)}条规则")
+                matched_words.extend(attachment_matched)
+
+                # 更新最高风险等级
+                risk_levels = {'无': 0, '低': 1, '中': 2, '高': 3, '严重': 4}
+                if risk_levels.get(attachment_risk, 0) > risk_levels.get(risk_level, 0):
+                    risk_level = attachment_risk
+
+                # 更新最高处理动作
+                actions = {'告警': 1, '审核': 2, '拦截': 3}
+                if attachment_action and (not max_action or actions.get(attachment_action, 0) > actions.get(max_action, 0)):
+                    max_action = attachment_action
+            else:
+                debug_logger.debug(f"[邮件记录] 未匹配到附件过滤规则")
+
+        if debug_logger:
+            debug_logger.info(f"===== 准备执行黑白名单检查 =====")
+            debug_logger.info(f"发件人: {email_info['发件人']}")
+            debug_logger.info(f"收件人: {email_info['收件人']}")
+            debug_logger.info(f"方向: {direction}")
+
+        debug_logger.debug(f"[邮件记录] ===== 开始黑白名单检查 =====")
+        debug_logger.debug(f"[邮件记录] 发件人: {email_info['发件人']}")
+        debug_logger.debug(f"[邮件记录] 收件人: {email_info['收件人']}")
+        debug_logger.debug(f"[邮件记录] 方向: {direction}")
+        debug_logger.debug(f"[邮件记录] 准备调用黑白名单检查")
+        is_blocked_by_bw, bw_reason, bw_rule_name = check_blackwhitelist_rules(
+            email_info['发件人'],
+            email_info['收件人'],
+            direction
+        )
+        if debug_logger:
+            debug_logger.info(f"===== 黑白名单检查完成 =====")
+            debug_logger.info(f"拦截结果: {is_blocked_by_bw}")
+            debug_logger.info(f"拦截原因: {bw_reason}")
+            debug_logger.info(f"规则名称: {bw_rule_name}")
+
+        debug_logger.debug(f"[邮件记录] ===== 黑白名单检查完成 =====")
+        debug_logger.debug(f"[黑白名单检查] 检查结果: 拦截={is_blocked_by_bw}, 规则={bw_rule_name}")
+        if is_blocked_by_bw:
+            matched_words.append({
+                'keyword': bw_rule_name,
+                'risk_level': '高',
+                'action': '拦截',
+                'detail': bw_reason,
+                'type': 'blackwhitelist'
+            })
+            risk_levels = {'无': 0, '低': 1, '中': 2, '高': 3, '严重': 4}
+            if risk_levels.get('高', 0) > risk_levels.get(risk_level, 0):
+                risk_level = '高'
+            max_action = '拦截'
+
+        # Postfix 按单个信封收件人调用钩子，审核通过后才展开分发组。
+        group = None
+        if awaiting_smtp:
+            recipient = re.sub(r'\+[^@]*@', '@', email_info['收件人'], count=1)
+            cursor.execute("SELECT 组邮箱, 管理员邮箱 FROM 邮件分发组 WHERE 组邮箱=%s "
+                           "AND 状态=1 AND 投递启用=1 AND 需要审核=1", (recipient,))
+            group = cursor.fetchone()
+        if group is not None:
+            matched_words.append({'keyword': group[0],
+                                  'type': 'group', 'auditor': group[1]})
+            if max_action != '拦截':
+                max_action = '审核'
+            if risk_level == '无':
+                risk_level = '低'
+        # 附件规则的处理动作已并入 max_action。告警只记审查记录，不扣留邮件。
+        should_block = bool(is_blocked_by_bw or max_action in ('审核', '拦截'))
+        send_status = '待发送' if should_block or awaiting_smtp else '成功'
+
+        # 插入邮件记录
+        sql = """
+            INSERT INTO 邮件收发记录
+            (账号id, 发件人, 收件人, 抄送人, 密送人, 邮件主题, 邮件大小, 附件数量, 附件列表,
+             邮件方向, 传输协议, "服务器IP", "客户端IP", 发送状态, 是否包含附件,
+             邮件正文, 邮件正文类型, 邮件头信息, 邮件原始内容, 邮件内容摘要, 风险等级)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+
+        # 确保所有字符串都是UTF-8编码
+        values = (
+            account_id,
+            email_info['发件人'] or '',
+            email_info['收件人'] if email_info['收件人'] else None,
+            email_info['抄送人'] if email_info['抄送人'] else None,
+            email_info['密送人'] if email_info['密送人'] else None,
+            (email_info['邮件主题'] or '无主题')[:500],
+            email_info['邮件大小'],
+            email_info['附件数量'],
+            email_info['附件列表'],
+            direction,
+            protocol,
+            server_ip,
+            client_ip,
+            send_status,
+            email_info['是否包含附件'],
+            email_info['邮件正文'][:10000] if email_info['邮件正文'] else None,
+            email_info['邮件正文类型'],
+            email_info['邮件头信息'],
+            email_info['邮件原始内容'] if email_info['邮件原始内容'] else None,
+            email_info['邮件内容摘要'] if email_info['邮件内容摘要'] else None,
+            risk_level
+        )
+
+        cursor.execute(sql + " RETURNING id", values)
+        record_id = cursor.fetchone()[0]
+        if matched_words:
+            create_audit_record(cursor, record_id, matched_words, risk_level, max_action, email_info, raw_email, should_block)
+        conn.commit()
+        return record_id, should_block, matched_words
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+def smtp_envelope(email_info, arguments):
+    if len(arguments) >= 2:
+        # Postfix may invoke a separate pipe for each recipient. Headers can
+        # contain different addresses and omit envelope-only Bcc recipients.
+        sender = arguments[0]
+        recipients = arguments[1:]
+    else:
+        sender = os.environ.get('SENDER')
+        if sender is None:
+            sender = getaddresses([email_info['发件人']])[0][1] if email_info['发件人'] else ''
+        headers = [email_info.get(k) or '' for k in ('收件人', '抄送人', '密送人')]
+        address_fields = [os.environ['RECIPIENT']] if os.environ.get('RECIPIENT') else headers
+        recipients = [addr for _, addr in getaddresses(address_fields) if addr]
+    if not recipients:
+        raise ValueError("SMTP 信封没有收件人")
+    return ('' if sender == '<>' else sender), list(dict.fromkeys(recipients))
+
+
+def finish_smtp_record(record_id, error=None):
+    # Postfix already knows the delivery outcome. Failure to update a log must
+    # not enqueue another copy of a message accepted by the next queue.
+    try:
+        conn = get_db()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("UPDATE 邮件收发记录 SET 发送状态=%s, 失败原因=%s WHERE id=%s",
+                               ('失败' if error else '成功', str(error) if error else None, record_id))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:
+        report_pipe_error(f"无法更新邮件记录 {record_id}: {exc}")
+
+
+def main_smtp_hook():
+    record_id = None
+    raw_email = sys.stdin.buffer.read()
+    try:
+        email_info = extract_email_info(raw_email)
+        sender, recipients = smtp_envelope(email_info, sys.argv[2:])
+        email_info['发件人'] = sender
+        email_info['收件人'] = ','.join(recipients)
+        record_id, held, _ = save_mail_record(email_info, protocol="SMTP", client_ip=os.environ.get('CLIENT_ADDRESS'),
+                                           raw_email=raw_email, awaiting_smtp=True)
+        if held:
+            return
+        # Submit one DATA transaction after *all* RCPT commands succeed.
+        # This keeps a multi-recipient retry from duplicating partial delivery.
+        smtp = smtplib.SMTP('127.0.0.1', 10026, timeout=30)
+        try:
+            smtp.ehlo_or_helo_if_needed()
+            code, reply = smtp.mail(sender)
+            if not 200 <= code < 300:
+                raise smtplib.SMTPResponseException(code, reply)
+            for recipient in recipients:
+                code, reply = smtp.rcpt(recipient)
+                if not 200 <= code < 300:
+                    raise smtplib.SMTPResponseException(code, reply)
+            code, reply = smtp.data(re.sub(br'\r?\n', b'\r\n', raw_email))
+            if not 200 <= code < 300:
+                raise smtplib.SMTPResponseException(code, reply)
+        finally:
+            smtp.close()
+    except Exception as exc:
+        if record_id is not None:
+            finish_smtp_record(record_id, exc)
+        report_pipe_error(f"邮件处理失败: {exc}")
+        sys.exit(75)
+    finish_smtp_record(record_id)
+
+
+def main_delivery_hook():
+    """
+    邮件投递钩子 (接收邮件)
+    用法: 在Dovecot中配置为投递脚本
+    """
+    # 从stdin读取邮件内容
+    raw_email = sys.stdin.buffer.read()
+
+    # 获取收件人 (从环境变量或命令行参数)
+    import os
+    recipient = os.environ.get('RECIPIENT', sys.argv[1] if len(sys.argv) > 1 else '')
+    client_ip = os.environ.get('CLIENT_ADDRESS', None)
+
+    # 解析邮件
+    email_info = extract_email_info(raw_email, direction="接收")
+
+    # 如果环境变量中有收件人,覆盖解析的收件人
+    if recipient:
+        email_info['收件人'] = recipient
+
+    # 保存记录
+    record_id, should_block, matched_words = save_mail_record(email_info, direction="接收", protocol="LMTP", client_ip=client_ip, raw_email=raw_email)
+
+    if should_block:
+        bw_rules = [w for w in matched_words if w.get('type') == 'blackwhitelist']
+        if bw_rules:
+            print(f"[邮件拦截] 接收邮件被黑白名单拦截: {bw_rules[0].get('detail')}", file=sys.stderr)
+        else:
+            print(f"[邮件拦截] 接收邮件被拦截: 敏感词或附件过滤", file=sys.stderr)
+        sys.exit(0)
+
+    # 返回成功状态
+    sys.exit(0)
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else "delivery"
+    if mode == "smtp":
+        main_smtp_hook()
+    elif mode == "delivery":
+        main_delivery_hook()
+    else:
+        sys.exit("Usage: mail_hook.py [smtp|delivery]")
+
+
+========== deploy/postgres/init.sh ==========
+
+#!/bin/sh
+set -eu
+export APP_KEY="$(cat /run/keys/app)" WEB_KEY="$(cat /run/keys/web)"
+export ROUTER_KEY="$(cat /run/keys/router)" HOOK_KEY="$(cat /run/keys/hook)"
+psql -X -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
+\getenv app_key APP_KEY
+\getenv web_key WEB_KEY
+\getenv router_key ROUTER_KEY
+\getenv hook_key HOOK_KEY
+BEGIN;
+CREATE ROLE mail LOGIN PASSWORD :'app_key';
+CREATE ROLE webmail LOGIN PASSWORD :'web_key';
+CREATE ROLE mailrouter LOGIN PASSWORD :'router_key';
+CREATE ROLE mailhook LOGIN PASSWORD :'hook_key';
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT CREATE ON SCHEMA public TO mail;
+SET ROLE mail;
+-- 使用与运行镜像同版本的 Webmail 表结构，不发布外部软件的源文件。
+\i /opt/mail/roundcube.sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO webmail;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO webmail;
+\i /opt/mail/schema.sql
+COMMIT;
+SQL
+
+
+========== deploy/postgres/schema.sql ==========
+
+-- 企业邮箱系统 · PostgreSQL 16
+-- 只在新数据卷上初始化。此脚本不导入任何邮箱、邮件或管理员。
+SET TIME ZONE 'Asia/Shanghai';
+CREATE FUNCTION touch_modified_time() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW."更新时间" = CURRENT_TIMESTAMP;
+    RETURN NEW;
+END
+$$;
+
+CREATE TABLE "企业域名" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "域名" varchar(255) NOT NULL,
+    "域名类型" text DEFAULT '主域名' CHECK ("域名类型" IN ('主域名','子域名','别名域名')),
+    "主机名" varchar(255),
+    "MX记录" varchar(255),
+    "SPF记录" text,
+    "DKIM记录" text,
+    "DMARC记录" text,
+    "A记录" varchar(255),
+    "是否启用" smallint DEFAULT 1,
+    "描述" text,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "企业域名_idx_域名" ON "企业域名" ("域名");
+
+CREATE INDEX "企业域名_idx_类型" ON "企业域名" ("域名类型");
+
+CREATE UNIQUE INDEX "企业域名_域名" ON "企业域名" ("域名");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "企业域名" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "分发组成员" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "分发组id" bigint NOT NULL,
+    "成员邮箱" varchar(255) NOT NULL,
+    "成员类型" text DEFAULT '正式成员' CHECK ("成员类型" IN ('正式成员','抄送成员')),
+    "加入时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "分发组成员_idx_分发组" ON "分发组成员" ("分发组id");
+
+CREATE INDEX "分发组成员_idx_成员" ON "分发组成员" ("成员邮箱");
+
+CREATE UNIQUE INDEX "分发组成员_uk_组成员" ON "分发组成员" ("分发组id", "成员邮箱");
+
+CREATE TABLE "别名" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "别名地址" varchar(255) NOT NULL,
+    "目标地址" varchar(255) NOT NULL,
+    "域名" varchar(255) NOT NULL,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "状态" smallint DEFAULT 1
+);
+
+CREATE INDEX "别名_idx_别名地址" ON "别名" ("别名地址");
+
+CREATE UNIQUE INDEX "别名_别名地址" ON "别名" ("别名地址");
+
+CREATE TABLE "告警记录" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "告警类型" varchar(50) NOT NULL,
+    "告警级别" text NOT NULL CHECK ("告警级别" IN ('低','中','高','严重')),
+    "邮件id" varchar(255),
+    "发件人" varchar(255),
+    "收件人" text,
+    "触发规则" varchar(255) NOT NULL,
+    "告警内容" text NOT NULL,
+    "处理状态" text DEFAULT '未处理' CHECK ("处理状态" IN ('未处理','处理中','已处理','已忽略')),
+    "处理人" varchar(255),
+    "处理时间" timestamp(0) without time zone,
+    "处理意见" text,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "告警记录_idx_发件人" ON "告警记录" ("发件人");
+
+CREATE INDEX "告警记录_idx_告警类型" ON "告警记录" ("告警类型", "创建时间");
+
+CREATE INDEX "告警记录_idx_告警级别" ON "告警记录" ("告警级别", "处理状态");
+
+CREATE INDEX "告警记录_idx_处理状态" ON "告警记录" ("处理状态", "创建时间");
+
+CREATE TABLE "域名" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "域名" varchar(255) NOT NULL,
+    "描述" varchar(255),
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "状态" smallint DEFAULT 1
+);
+
+CREATE INDEX "域名_idx_域名" ON "域名" ("域名");
+
+CREATE UNIQUE INDEX "域名_域名" ON "域名" ("域名");
+
+CREATE TABLE "域名列表" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则id" bigint NOT NULL,
+    "域名" varchar(255) NOT NULL,
+    "描述" varchar(255),
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "域名列表_idx_域名" ON "域名列表" ("域名");
+
+CREATE INDEX "域名列表_idx_规则" ON "域名列表" ("规则id");
+
+CREATE TABLE "域名控制规则" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则名称" varchar(100) NOT NULL,
+    "应用对象类型" text NOT NULL CHECK ("应用对象类型" IN ('用户','用户组','全部用户')),
+    "应用对象id" bigint,
+    "控制模式" text NOT NULL CHECK ("控制模式" IN ('白名单','黑名单')),
+    "控制方向" text NOT NULL DEFAULT '双向' CHECK ("控制方向" IN ('发送','接收','双向')),
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "域名控制规则_idx_应用对象" ON "域名控制规则" ("应用对象类型", "应用对象id");
+
+CREATE INDEX "域名控制规则_idx_状态" ON "域名控制规则" ("状态");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "域名控制规则" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "域外发送权限" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "权限名称" varchar(100) NOT NULL,
+    "应用对象类型" text NOT NULL CHECK ("应用对象类型" IN ('用户','用户组','全部用户')),
+    "应用对象id" bigint,
+    "权限类型" text NOT NULL CHECK ("权限类型" IN ('允许','禁止')),
+    "优先级" bigint DEFAULT 0,
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "域外发送权限_idx_优先级" ON "域外发送权限" ("优先级");
+
+CREATE INDEX "域外发送权限_idx_应用对象" ON "域外发送权限" ("应用对象类型", "应用对象id");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "域外发送权限" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "强制抄送规则" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则名称" varchar(100) NOT NULL,
+    "监管对象类型" text NOT NULL CHECK ("监管对象类型" IN ('用户','用户组','全部用户')),
+    "监管对象id" bigint,
+    "监管邮箱" varchar(255) NOT NULL,
+    "监管类型" text NOT NULL DEFAULT '发送' CHECK ("监管类型" IN ('发送','接收','双向')),
+    "是否显示抄送" smallint DEFAULT 0,
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "强制抄送规则_idx_监管对象" ON "强制抄送规则" ("监管对象类型", "监管对象id");
+
+CREATE INDEX "强制抄送规则_idx_监管邮箱" ON "强制抄送规则" ("监管邮箱");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "强制抄送规则" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "待审核邮件" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "邮件id" varchar(255) NOT NULL,
+    "发件人" varchar(255) NOT NULL,
+    "收件人" text NOT NULL,
+    "抄送" text,
+    "主题" varchar(500),
+    "正文摘要" text,
+    "附件信息" jsonb,
+    "邮件大小" bigint,
+    "风险级别" text DEFAULT '低' CHECK ("风险级别" IN ('低','中','高','严重')),
+    "触发规则" varchar(255),
+    "审核人邮箱" varchar(255) NOT NULL,
+    "审核状态" text DEFAULT '待审核' CHECK ("审核状态" IN ('待审核','已放行','已拒绝','已超时')),
+    "审核时间" timestamp(0) without time zone,
+    "审核意见" text,
+    "提交时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "超时时间" timestamp(0) without time zone NOT NULL,
+    "邮件原文路径" varchar(500)
+);
+
+CREATE INDEX "待审核邮件_idx_发件人" ON "待审核邮件" ("发件人");
+
+CREATE INDEX "待审核邮件_idx_审核人" ON "待审核邮件" ("审核人邮箱", "审核状态");
+
+CREATE INDEX "待审核邮件_idx_审核状态" ON "待审核邮件" ("审核状态", "提交时间");
+
+CREATE INDEX "待审核邮件_idx_超时" ON "待审核邮件" ("超时时间", "审核状态");
+
+CREATE UNIQUE INDEX "待审核邮件_邮件id" ON "待审核邮件" ("邮件id");
+
+CREATE TABLE "敏感词库" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则类型" text NOT NULL DEFAULT '敏感词' CHECK ("规则类型" IN ('敏感词','附件过滤')),
+    "关键词" varchar(255) NOT NULL,
+    "分类" varchar(50) DEFAULT '通用',
+    "风险级别" text NOT NULL DEFAULT '中' CHECK ("风险级别" IN ('低','中','高','严重')),
+    "处理动作" text NOT NULL DEFAULT '告警' CHECK ("处理动作" IN ('告警','拦截','审核')),
+    "附件过滤条件" jsonb,
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "敏感词库_idx_关键词" ON "敏感词库" ("关键词");
+
+CREATE INDEX "敏感词库_idx_分类" ON "敏感词库" ("分类");
+
+CREATE INDEX "敏感词库_idx_状态" ON "敏感词库" ("状态");
+
+CREATE INDEX "敏感词库_idx_规则类型" ON "敏感词库" ("规则类型");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "敏感词库" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "用户" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "邮箱地址" varchar(255) NOT NULL,
+    "密码" varchar(255) NOT NULL,
+    "域名" varchar(255) NOT NULL,
+    "用户名" varchar(255) NOT NULL,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "状态" smallint DEFAULT 1,
+    "部门id" bigint
+);
+
+CREATE INDEX "用户_idx_department" ON "用户" ("部门id");
+
+CREATE INDEX "用户_idx_域名" ON "用户" ("域名");
+
+CREATE INDEX "用户_idx_邮箱地址" ON "用户" ("邮箱地址");
+
+CREATE UNIQUE INDEX "用户_邮箱地址" ON "用户" ("邮箱地址");
+
+CREATE TABLE "用户对象" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "邮箱地址" varchar(255) NOT NULL,
+    "用户名" varchar(100) NOT NULL,
+    "部门" varchar(100),
+    "职位" varchar(100),
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "部门id" bigint
+);
+
+CREATE INDEX "用户对象_idx_department_id" ON "用户对象" ("部门id");
+
+CREATE INDEX "用户对象_idx_邮箱" ON "用户对象" ("邮箱地址");
+
+CREATE INDEX "用户对象_idx_部门" ON "用户对象" ("部门");
+
+CREATE UNIQUE INDEX "用户对象_邮箱地址" ON "用户对象" ("邮箱地址");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "用户对象" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "用户组对象" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "组名" varchar(100) NOT NULL,
+    "描述" text,
+    "类型" varchar(50) DEFAULT '部门',
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "用户组对象_idx_组名" ON "用户组对象" ("组名");
+
+CREATE UNIQUE INDEX "用户组对象_组名" ON "用户组对象" ("组名");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "用户组对象" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "用户组成员" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "用户组id" bigint NOT NULL,
+    "用户id" bigint,
+    "邮箱账号id" bigint,
+    "加入时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "用户组成员_idx_用户" ON "用户组成员" ("用户id");
+
+CREATE INDEX "用户组成员_idx_邮箱账号id" ON "用户组成员" ("邮箱账号id");
+
+CREATE UNIQUE INDEX "用户组成员_uk_组用户" ON "用户组成员" ("用户组id", "用户id");
+
+CREATE TABLE "用户组部门" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "用户组id" bigint NOT NULL,
+    "部门id" bigint NOT NULL,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX "用户组部门_用户组id" ON "用户组部门" ("用户组id", "部门id");
+
+CREATE INDEX "用户组部门_部门id" ON "用户组部门" ("部门id");
+
+CREATE TABLE "用户组隔离规则" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则名称" varchar(100) NOT NULL,
+    "源用户组id" bigint NOT NULL,
+    "目标用户组id" bigint NOT NULL,
+    "隔离方向" text NOT NULL DEFAULT '双向' CHECK ("隔离方向" IN ('单向','双向')),
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "用户组隔离规则_idx_源组" ON "用户组隔离规则" ("源用户组id");
+
+CREATE INDEX "用户组隔离规则_idx_目标组" ON "用户组隔离规则" ("目标用户组id");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "用户组隔离规则" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "管理员" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "用户名" varchar(50) NOT NULL,
+    "密码" varchar(128) NOT NULL,
+    "角色" varchar(50) DEFAULT '管理员',
+    "状态" bigint DEFAULT 1,
+    "最后登录时间" timestamp(0) without time zone,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "权限" jsonb,
+    "ga_enabled" bigint DEFAULT 0,
+    "ga_secret" varchar(128)
+);
+
+CREATE UNIQUE INDEX "管理员_用户名" ON "管理员" ("用户名");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "管理员" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "系统设置" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "系统名称" varchar(100) DEFAULT '企业邮件安全管理',
+    "Logo地址" varchar(500),
+    "Roundcube名称" varchar(100),
+    "Roundcube_Logo" varchar(500),
+    "邮件存储路径" varchar(500) DEFAULT '/var/mail/vhosts',
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "登录超时时间" bigint NOT NULL DEFAULT 5
+);
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "系统设置" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "系统配置" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "配置项" varchar(100) NOT NULL,
+    "配置值" text NOT NULL,
+    "配置类型" varchar(50) DEFAULT 'string',
+    "描述" varchar(255),
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "系统配置_idx_配置项" ON "系统配置" ("配置项");
+
+CREATE UNIQUE INDEX "系统配置_配置项" ON "系统配置" ("配置项");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "系统配置" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "统计数据" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "统计日期" date NOT NULL,
+    "发送邮件数" bigint DEFAULT 0,
+    "接收邮件数" bigint DEFAULT 0,
+    "拦截邮件数" bigint DEFAULT 0,
+    "待审核邮件数" bigint DEFAULT 0,
+    "告警数量" bigint DEFAULT 0,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX "统计数据_uk_日期" ON "统计数据" ("统计日期");
+
+CREATE TABLE "邮件分发组" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "组邮箱" varchar(255) NOT NULL,
+    "组名称" varchar(100) NOT NULL,
+    "组类型" text DEFAULT '部门组' CHECK ("组类型" IN ('部门组','项目组','通知组')),
+    "是否允许外部发送" smallint DEFAULT 0,
+    "需要审核" smallint DEFAULT 0,
+    "管理员邮箱" varchar(255),
+    "状态" smallint DEFAULT 1,
+    "描述" text,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "投递启用" smallint NOT NULL DEFAULT 0
+);
+
+CREATE INDEX "邮件分发组_idx_组类型" ON "邮件分发组" ("组类型");
+
+CREATE INDEX "邮件分发组_idx_组邮箱" ON "邮件分发组" ("组邮箱");
+
+CREATE UNIQUE INDEX "邮件分发组_组邮箱" ON "邮件分发组" ("组邮箱");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "邮件分发组" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "邮件审核规则" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则名称" varchar(100) NOT NULL,
+    "应用对象类型" text NOT NULL CHECK ("应用对象类型" IN ('用户','用户组','全部域外')),
+    "应用对象id" bigint,
+    "审核人邮箱" varchar(255) NOT NULL,
+    "审核超时小时" bigint DEFAULT 24,
+    "超时处理" text DEFAULT '自动拒绝' CHECK ("超时处理" IN ('自动放行','自动拒绝')),
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "邮件审核规则_idx_审核人" ON "邮件审核规则" ("审核人邮箱");
+
+CREATE INDEX "邮件审核规则_idx_应用对象" ON "邮件审核规则" ("应用对象类型", "应用对象id");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "邮件审核规则" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "邮件审计日志" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "邮件id" varchar(255),
+    "操作类型" varchar(50) NOT NULL,
+    "操作人" varchar(255),
+    "发件人" varchar(255),
+    "收件人" text,
+    "主题" varchar(500),
+    "操作时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "操作ip" varchar(45),
+    "触发规则" varchar(255),
+    "处理结果" varchar(50),
+    "详细信息" text,
+    "风险级别" text DEFAULT '正常' CHECK ("风险级别" IN ('正常','低','中','高','严重'))
+);
+
+CREATE INDEX "邮件审计日志_idx_发件人" ON "邮件审计日志" ("发件人", "操作时间");
+
+CREATE INDEX "邮件审计日志_idx_操作人" ON "邮件审计日志" ("操作人", "操作时间");
+
+CREATE INDEX "邮件审计日志_idx_操作时间" ON "邮件审计日志" ("操作时间");
+
+CREATE INDEX "邮件审计日志_idx_操作类型" ON "邮件审计日志" ("操作类型", "操作时间");
+
+CREATE INDEX "邮件审计日志_idx_风险级别" ON "邮件审计日志" ("风险级别", "操作时间");
+
+CREATE TABLE "邮件归档" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "邮件id" varchar(255) NOT NULL,
+    "发件人" varchar(255) NOT NULL,
+    "收件人" text NOT NULL,
+    "抄送" text,
+    "密送" text,
+    "主题" varchar(500),
+    "正文" text,
+    "正文类型" varchar(50) DEFAULT 'text/plain',
+    "附件信息" jsonb,
+    "邮件大小" bigint,
+    "发送时间" timestamp(0) without time zone,
+    "接收时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "邮件方向" text NOT NULL CHECK ("邮件方向" IN ('发送','接收','内部')),
+    "邮件原文路径" varchar(500),
+    "邮件原文哈希" varchar(64),
+    "是否加密" smallint DEFAULT 0
+);
+
+CREATE INDEX "邮件归档_ft_主题正文" ON "邮件归档" ("主题", "正文");
+
+CREATE INDEX "邮件归档_idx_主题" ON "邮件归档" ("主题");
+
+CREATE INDEX "邮件归档_idx_发件人" ON "邮件归档" ("发件人", "发送时间");
+
+CREATE INDEX "邮件归档_idx_收件人时间" ON "邮件归档" ("发送时间");
+
+CREATE INDEX "邮件归档_idx_邮件id" ON "邮件归档" ("邮件id");
+
+CREATE TABLE "邮件收发记录" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "账号id" bigint,
+    "发件人" varchar(255) NOT NULL,
+    "收件人" text NOT NULL,
+    "抄送人" text,
+    "密送人" text,
+    "邮件主题" varchar(500) NOT NULL,
+    "邮件大小" bigint DEFAULT 0,
+    "附件数量" bigint DEFAULT 0,
+    "附件列表" jsonb,
+    "邮件方向" text NOT NULL DEFAULT '发送' CHECK ("邮件方向" IN ('发送','接收')),
+    "传输协议" varchar(20) DEFAULT 'SMTP',
+    "服务器IP" varchar(50),
+    "客户端IP" varchar(50),
+    "发送时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "发送状态" text DEFAULT '成功' CHECK ("发送状态" IN ('成功','失败','待发送')),
+    "失败原因" text,
+    "是否包含附件" smallint DEFAULT 0,
+    "是否已读" smallint DEFAULT 0,
+    "是否已审计" smallint DEFAULT 0,
+    "审计人" varchar(100),
+    "审计时间" timestamp(0) without time zone,
+    "审计备注" text,
+    "敏感词匹配" text,
+    "风险等级" text DEFAULT '无' CHECK ("风险等级" IN ('无','低','中','高','严重')),
+    "邮件内容摘要" text,
+    "邮件正文" text,
+    "邮件正文类型" text DEFAULT 'text' CHECK ("邮件正文类型" IN ('text','html','multipart')),
+    "邮件头信息" text,
+    "邮件原始内容" text,
+    "备注" text,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "邮件收发记录_idx_发件人" ON "邮件收发记录" ("发件人");
+
+CREATE INDEX "邮件收发记录_idx_发送时间" ON "邮件收发记录" ("发送时间");
+
+CREATE INDEX "邮件收发记录_idx_发送状态" ON "邮件收发记录" ("发送状态");
+
+CREATE INDEX "邮件收发记录_idx_审计时间" ON "邮件收发记录" ("审计时间");
+
+CREATE INDEX "邮件收发记录_idx_收件人" ON "邮件收发记录" ("收件人");
+
+CREATE INDEX "邮件收发记录_idx_是否包含附件" ON "邮件收发记录" ("是否包含附件");
+
+CREATE INDEX "邮件收发记录_idx_是否已审计" ON "邮件收发记录" ("是否已审计");
+
+CREATE INDEX "邮件收发记录_idx_是否已读" ON "邮件收发记录" ("是否已读");
+
+CREATE INDEX "邮件收发记录_idx_账号id" ON "邮件收发记录" ("账号id");
+
+CREATE INDEX "邮件收发记录_idx_邮件方向" ON "邮件收发记录" ("邮件方向");
+
+CREATE INDEX "邮件收发记录_idx_风险等级" ON "邮件收发记录" ("风险等级");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "邮件收发记录" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "邮箱别名" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "用户id" bigint NOT NULL,
+    "别名邮箱" varchar(255) NOT NULL,
+    "别名类型" text DEFAULT '个人别名' CHECK ("别名类型" IN ('个人别名','部门别名','功能别名')),
+    "转发到主邮箱" smallint DEFAULT 1,
+    "是否可发送" smallint DEFAULT 1,
+    "状态" smallint DEFAULT 1,
+    "描述" varchar(255),
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "邮箱别名_idx_别名" ON "邮箱别名" ("别名邮箱");
+
+CREATE INDEX "邮箱别名_idx_状态" ON "邮箱别名" ("状态");
+
+CREATE INDEX "邮箱别名_idx_用户" ON "邮箱别名" ("用户id");
+
+CREATE UNIQUE INDEX "邮箱别名_别名邮箱" ON "邮箱别名" ("别名邮箱");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "邮箱别名" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "邮箱密码历史" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "账号id" bigint NOT NULL,
+    "旧密码" varchar(500) NOT NULL,
+    "修改时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "修改人" varchar(255),
+    "修改IP" varchar(45)
+);
+
+CREATE INDEX "邮箱密码历史_idx_修改时间" ON "邮箱密码历史" ("修改时间");
+
+CREATE INDEX "邮箱密码历史_idx_账号" ON "邮箱密码历史" ("账号id");
+
+CREATE TABLE "邮箱登录日志" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "账号id" bigint NOT NULL,
+    "邮箱地址" varchar(255) NOT NULL,
+    "登录时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "登录IP" varchar(45),
+    "登录地点" varchar(100),
+    "登录设备" varchar(200),
+    "登录协议" text CHECK ("登录协议" IN ('SMTP','POP3','IMAP','Webmail')),
+    "登录结果" text DEFAULT '成功' CHECK ("登录结果" IN ('成功','失败')),
+    "失败原因" varchar(255)
+);
+
+CREATE INDEX "邮箱登录日志_idx_登录IP" ON "邮箱登录日志" ("登录IP");
+
+CREATE INDEX "邮箱登录日志_idx_登录时间" ON "邮箱登录日志" ("登录时间");
+
+CREATE INDEX "邮箱登录日志_idx_登录结果" ON "邮箱登录日志" ("登录结果");
+
+CREATE INDEX "邮箱登录日志_idx_账号" ON "邮箱登录日志" ("账号id");
+
+CREATE TABLE "邮箱账号凭证" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "用户id" bigint,
+    "邮箱地址" varchar(255) NOT NULL,
+    "部门" varchar(100),
+    "职位" varchar(100),
+    "邮箱密码" varchar(500) NOT NULL,
+    "SMTP服务器" varchar(255) DEFAULT 'mail.local.test',
+    "SMTP端口" bigint DEFAULT 587,
+    "SMTP加密方式" text DEFAULT 'STARTTLS' CHECK ("SMTP加密方式" IN ('无','SSL','TLS','STARTTLS')),
+    "POP3服务器" varchar(255) DEFAULT 'mail.local.test',
+    "POP3端口" bigint DEFAULT 995,
+    "IMAP服务器" varchar(255) DEFAULT 'mail.local.test',
+    "IMAP端口" bigint DEFAULT 993,
+    "账号状态" text DEFAULT '正常' CHECK ("账号状态" IN ('正常','已锁定','密码过期','待激活')),
+    "密码强度" text DEFAULT '中' CHECK ("密码强度" IN ('弱','中','强')),
+    "最后登录时间" timestamp(0) without time zone,
+    "最后登录IP" varchar(45),
+    "密码修改时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "密码过期天数" bigint DEFAULT 90,
+    "登录失败次数" bigint DEFAULT 0,
+    "是否启用" smallint DEFAULT 1,
+    "备注" text,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "邮箱账号凭证_idx_密码修改时间" ON "邮箱账号凭证" ("密码修改时间");
+
+CREATE INDEX "邮箱账号凭证_idx_用户" ON "邮箱账号凭证" ("用户id");
+
+CREATE INDEX "邮箱账号凭证_idx_职位" ON "邮箱账号凭证" ("职位");
+
+CREATE INDEX "邮箱账号凭证_idx_账号状态" ON "邮箱账号凭证" ("账号状态");
+
+CREATE INDEX "邮箱账号凭证_idx_邮箱" ON "邮箱账号凭证" ("邮箱地址");
+
+CREATE INDEX "邮箱账号凭证_idx_部门" ON "邮箱账号凭证" ("部门");
+
+CREATE UNIQUE INDEX "邮箱账号凭证_邮箱地址" ON "邮箱账号凭证" ("邮箱地址");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "邮箱账号凭证" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "邮箱账号列表" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则id" bigint NOT NULL,
+    "邮箱地址" varchar(255) NOT NULL,
+    "描述" varchar(255),
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "邮箱账号列表_idx_规则" ON "邮箱账号列表" ("规则id");
+
+CREATE INDEX "邮箱账号列表_idx_邮箱地址" ON "邮箱账号列表" ("邮箱地址");
+
+CREATE TABLE "邮箱账号黑白名单规则" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则名称" varchar(100) NOT NULL,
+    "应用对象类型" text NOT NULL CHECK ("应用对象类型" IN ('全部邮箱','邮箱账号','域名')),
+    "应用对象id" bigint,
+    "控制模式" text NOT NULL CHECK ("控制模式" IN ('白名单','黑名单')),
+    "控制方向" text NOT NULL DEFAULT '双向' CHECK ("控制方向" IN ('发送','接收','双向')),
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "邮箱账号黑白名单规则_idx_应用对象" ON "邮箱账号黑白名单规则" ("应用对象类型", "应用对象id");
+
+CREATE INDEX "邮箱账号黑白名单规则_idx_状态" ON "邮箱账号黑白名单规则" ("状态");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "邮箱账号黑白名单规则" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "部门" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "部门名称" varchar(100) NOT NULL,
+    "部门代码" varchar(50),
+    "上级部门id" bigint,
+    "部门描述" text,
+    "负责人" varchar(100),
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "状态" text DEFAULT '启用' CHECK ("状态" IN ('启用','禁用')),
+    "排序" bigint DEFAULT 0
+);
+
+CREATE INDEX "部门_idx_parent" ON "部门" ("上级部门id");
+
+CREATE INDEX "部门_idx_status" ON "部门" ("状态");
+
+CREATE UNIQUE INDEX "部门_部门代码" ON "部门" ("部门代码");
+
+CREATE UNIQUE INDEX "部门_部门名称" ON "部门" ("部门名称");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "部门" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+CREATE TABLE "配置备份历史" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "备份名称" varchar(200) NOT NULL,
+    "备份说明" text,
+    "备份类型" text DEFAULT '手动备份' CHECK ("备份类型" IN ('自动备份','手动备份','系统快照')),
+    "备份内容" text NOT NULL,
+    "备份大小" bigint,
+    "包含表" jsonb,
+    "创建人" varchar(100) DEFAULT 'admin',
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "配置备份历史_idx_创建时间" ON "配置备份历史" ("创建时间");
+
+CREATE INDEX "配置备份历史_idx_备份名称" ON "配置备份历史" ("备份名称");
+
+CREATE INDEX "配置备份历史_idx_备份类型" ON "配置备份历史" ("备份类型");
+
+CREATE TABLE "附件归档" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "邮件归档id" bigint NOT NULL,
+    "附件名称" varchar(255) NOT NULL,
+    "附件类型" varchar(100),
+    "附件大小" bigint,
+    "附件内容" bytea,
+    "附件路径" varchar(500),
+    "附件哈希" varchar(64),
+    "提取文本" text,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "附件归档_ft_提取文本" ON "附件归档" ("提取文本");
+
+CREATE INDEX "附件归档_idx_邮件" ON "附件归档" ("邮件归档id");
+
+CREATE INDEX "附件归档_idx_附件名" ON "附件归档" ("附件名称");
+
+CREATE TABLE "附件规则" (
+    "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "规则名称" varchar(100) NOT NULL,
+    "规则类型" text NOT NULL CHECK ("规则类型" IN ('文件类型','文件大小','附件数量','内容检测')),
+    "规则条件" text NOT NULL,
+    "处理动作" text NOT NULL DEFAULT '告警' CHECK ("处理动作" IN ('告警','拦截','审核')),
+    "状态" smallint DEFAULT 1,
+    "创建时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP,
+    "更新时间" timestamp(0) without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX "附件规则_idx_规则类型" ON "附件规则" ("规则类型");
+
+CREATE TRIGGER set_modified BEFORE UPDATE ON "附件规则" FOR EACH ROW EXECUTE FUNCTION touch_modified_time();
+
+-- 恢复期间延迟外键检查，事务提交前必须满足所有约束。
+
+ALTER TABLE "分发组成员" ADD FOREIGN KEY ("分发组id") REFERENCES "邮件分发组" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "域名列表" ADD FOREIGN KEY ("规则id") REFERENCES "域名控制规则" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "用户组成员" ADD FOREIGN KEY ("用户组id") REFERENCES "用户组对象" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "用户组部门" ADD FOREIGN KEY ("用户组id") REFERENCES "用户组对象" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "用户组部门" ADD FOREIGN KEY ("部门id") REFERENCES "部门" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "用户组隔离规则" ADD FOREIGN KEY ("源用户组id") REFERENCES "用户组对象" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "用户组隔离规则" ADD FOREIGN KEY ("目标用户组id") REFERENCES "用户组对象" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "邮件收发记录" ADD FOREIGN KEY ("账号id") REFERENCES "邮箱账号凭证" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "邮箱别名" ADD FOREIGN KEY ("用户id") REFERENCES "用户对象" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "邮箱密码历史" ADD FOREIGN KEY ("账号id") REFERENCES "邮箱账号凭证" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "邮箱登录日志" ADD FOREIGN KEY ("账号id") REFERENCES "邮箱账号凭证" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "邮箱账号凭证" ADD FOREIGN KEY ("用户id") REFERENCES "用户对象" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "邮箱账号列表" ADD FOREIGN KEY ("规则id") REFERENCES "邮箱账号黑白名单规则" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "部门" ADD FOREIGN KEY ("上级部门id") REFERENCES "部门" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE "附件归档" ADD FOREIGN KEY ("邮件归档id") REFERENCES "邮件归档" ("id") DEFERRABLE INITIALLY IMMEDIATE;
+
+INSERT INTO "系统设置" ("id", "系统名称") VALUES (1, '企业邮件安全管理');
+
+INSERT INTO "系统配置" VALUES (1,'邮件服务器域名','localhost','string','本地邮件服务器域名',CURRENT_TIMESTAMP),
+(2,'邮件归档保留天数','365','int','邮件归档保留天数（0表示永久保留）',CURRENT_TIMESTAMP),
+(3,'审计日志保留天数','180','int','审计日志保留天数',CURRENT_TIMESTAMP),
+(4,'启用邮件加密存储','false','bool','是否启用邮件加密存储',CURRENT_TIMESTAMP),
+(5,'最大附件大小MB','50','int','单个附件最大大小（MB）',CURRENT_TIMESTAMP),
+(6,'每日发送限制','1000','int','单个用户每日发送邮件数量限制',CURRENT_TIMESTAMP),
+(7,'启用全局审核','false','bool','是否启用全局邮件审核',CURRENT_TIMESTAMP);
+
+
+SELECT setval(pg_get_serial_sequence('系统配置','id'), (SELECT max(id) FROM 系统配置));
+
+-- 账号和域名必须同时处于启用状态。
+CREATE VIEW active_mailboxes AS
+    SELECT lower(a.邮箱地址) AS address, a.邮箱密码 AS password_hash
+    FROM 邮箱账号凭证 a JOIN 企业域名 d ON lower(d.域名)=lower(split_part(a.邮箱地址,'@',2))
+    WHERE d.是否启用=1 AND a.是否启用=1 AND a.账号状态='正常';
+CREATE VIEW mail_domains AS
+    SELECT lower(域名) AS domain FROM 企业域名 WHERE 是否启用=1;
+CREATE VIEW mail_aliases AS
+    SELECT lower(b.别名邮箱) AS address, lower(u.邮箱地址) AS destination,
+           b.转发到主邮箱 AS forward_enabled, b.是否可发送 AS send_enabled
+    FROM 邮箱别名 b JOIN 用户对象 u ON b.用户id=u.id
+    JOIN active_mailboxes m ON m.address=lower(u.邮箱地址)
+    WHERE b.状态=1 AND u.状态=1;
+CREATE VIEW mail_groups AS
+    SELECT lower(g.组邮箱) AS address, lower(m.成员邮箱) AS destination
+    FROM 邮件分发组 g JOIN 分发组成员 m ON m.分发组id=g.id
+    WHERE g.状态=1 AND g.投递启用=1;
+
+GRANT SELECT (id, "Roundcube名称", "Roundcube_Logo") ON 系统设置 TO webmail;
+GRANT SELECT ON active_mailboxes, mail_domains, mail_aliases, mail_groups TO mailrouter;
+GRANT SELECT ON 敏感词库, 企业域名, 邮箱账号黑白名单规则,
+    邮箱账号列表, 邮件分发组, 邮件收发记录, 待审核邮件 TO mailhook;
+GRANT SELECT (id, 邮箱地址) ON 邮箱账号凭证 TO mailhook;
+GRANT INSERT, UPDATE ON 邮件收发记录, 待审核邮件 TO mailhook;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO mailhook;
+
+GRANT SELECT ("登录失败次数") ON 邮箱账号凭证 TO mailhook;
+GRANT UPDATE ("最后登录时间", "最后登录IP", "登录失败次数") ON 邮箱账号凭证 TO mailhook;
+GRANT INSERT ON 邮箱登录日志 TO mailhook;
+SELECT setval(pg_get_serial_sequence('系统设置','id'), 1);
+
+
+========== deploy/roundcube.inc.php ==========
+
+<?php
+
+/* Local configuration for Roundcube Webmail */
+
+// ----------------------------------
+// SQL DATABASE
+// ----------------------------------
+$_rc_database_password = trim(file_get_contents('/run/keys/web'));
+$config['db_dsnw'] = 'pgsql://webmail:' . rawurlencode($_rc_database_password) . '@postgres:5432/mail';
+
+// IMAP (收邮件)
+// ----------------------------------
+$config['imap_host'] = 'ssl://mailserver:993';
+
+$mail_tls = ['ssl' => [
+    'verify_peer' => true,
+    'verify_peer_name' => true,
+    'cafile' => '/var/mail-ca/cert.pem',
+]];
+$config['imap_conn_options'] = $mail_tls;
+$config['smtp_conn_options'] = $mail_tls;
+
+// SMTP (发邮件) - 仅通过独立内部网络
+// ----------------------------------
+$config['smtp_host'] = 'tls://mailserver:587';
+$config['smtp_user'] = '%u';
+$config['smtp_pass'] = '%p';
+$config['smtp_auth_type'] = 'LOGIN';
+
+// ----------------------------------
+// SYSTEM
+// ----------------------------------
+$config['support_url'] = '';
+$config['des_key'] = trim(file_get_contents('/run/keys/session'));
+$config['plugins'] = [];
+$config['smtp_debug'] = false;
+$config['imap_debug'] = false;
+$config['sql_debug'] = false;
+
+// ----------------------------------
+// UPLOAD SETTINGS
+// ----------------------------------
+// 限制单封邮件大小
+$config['max_message_size'] = '48M';
+
+// ----------------------------------
+// UI SETTINGS
+// ----------------------------------
+$config['language'] = 'zh_CN';
+$config['skin'] = 'elastic';
+$config['display_product_info'] = 1;
+
+// ----------------------------------
+// 只使用已保存的标题和图片。上传预览不改线上标志，恢复配置后自动切换。
+$config['product_name'] = '企业邮件系统';
+try {
+    $mail_db = new PDO('pgsql:host=postgres;dbname=mail', 'webmail', $_rc_database_password);
+    $brand = $mail_db->query('SELECT "Roundcube名称", "Roundcube_Logo" FROM 系统设置 WHERE id = 1')->fetch(PDO::FETCH_NUM);
+    if ($brand && trim($brand[0] ?? '') !== '') {
+        $config['product_name'] = $brand[0];
+    }
+    if ($brand && preg_match('~\A/uploads/([0-9a-f]{32}\.(?:png|jpg|gif|webp))\z~', $brand[1] ?? '', $parts)) {
+        $file = 'branding/' . $parts[1];
+        if (is_file('/var/www/html/public_html/' . $file)) {
+            $config['skin_logo'] = ['elastic:*' => $file, '*' => $file];
+        }
+    }
+} catch (PDOException $e) {
+    // 初次启动时允许使用默认外观。
+}
+unset($_rc_database_password, $mail_db, $brand, $parts, $file);
+
+
+========== deploy/start-webmail.sh ==========
+
+#!/bin/sh
+set -eu
+export ROUNDCUBEMAIL_DB_PASSWORD="$(cat /run/keys/web)"
+export ROUNDCUBEMAIL_DES_KEY="$(cat /run/keys/session)"
+exec /docker-entrypoint.sh apache2-foreground

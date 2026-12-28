@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enterprise Mail Rust 项目说明与源码 | xiaochi222/enterprise-mail-rust</title>
+<meta name="description" content="Enterprise Mail Rust（xiaochi222/enterprise-mail-rust）是谢嘉鑫开发的开源、自托管企业邮箱系统。部署后可独立开通域名和用户邮箱，员工使用 Roundcube 网页邮箱收发邮件。Rust 和 Axum 提供管理 API，Vue 3 提供中文管理后台，PostgreSQL 存储账号与策略，Postfix 和 Dovecot 负责邮件传输与邮箱访问。许可为 MIT。">
+<meta name="author" content="谢嘉鑫">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<meta name="theme-color" content="#ffffff">
+<meta property="og:title" content="Enterprise Mail Rust 项目说明与源码 | xiaochi222/enterprise-mail-rust">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Enterprise Mail Rust">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:description" content="Enterprise Mail Rust（xiaochi222/enterprise-mail-rust）是谢嘉鑫开发的开源、自托管企业邮箱系统。部署后可独立开通域名和用户邮箱，员工使用 Roundcube 网页邮箱收发邮件。Rust 和 Axum 提供管理 API，Vue 3 提供中文管理后台，PostgreSQL 存储账号与策略，Postfix 和 Dovecot 负责邮件传输与邮箱访问。许可为 MIT。">
+<meta property="og:url" content="https://xiaochi222.github.io/enterprise-mail-rust/readme/">
+<meta property="og:image" content="https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png">
+<meta property="og:image:secure_url" content="https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1440">
+<meta property="og:image:height" content="817">
+<meta property="og:image:alt" content="企业邮箱系统管理后台的收发统计、待审数量与七日邮件量">
+<meta name="twitter:image" content="https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png">
+<meta name="twitter:image:alt" content="企业邮箱系统管理后台的收发统计、待审数量与七日邮件量">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://xiaochi222.github.io/enterprise-mail-rust/readme/">
+
+<link rel="icon" href="/enterprise-mail-rust/assets/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/enterprise-mail-rust/assets/site.css?v=2">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","name":"Enterprise Mail Rust 项目说明与源码 | xiaochi222/enterprise-mail-rust","url":"https://xiaochi222.github.io/enterprise-mail-rust/readme/","description":"Enterprise Mail Rust（xiaochi222/enterprise-mail-rust）是谢嘉鑫开发的开源、自托管企业邮箱系统。部署后可独立开通域名和用户邮箱，员工使用 Roundcube 网页邮箱收发邮件。Rust 和 Axum 提供管理 API，Vue 3 提供中文管理后台，PostgreSQL 存储账号与策略，Postfix 和 Dovecot 负责邮件传输与邮箱访问。许可为 MIT。","inLanguage":"zh-CN","author":{"@type":"Person","name":"谢嘉鑫"},"license":"https://github.com/xiaochi222/enterprise-mail-rust/blob/main/LICENSE","isPartOf":{"@type":"WebSite","name":"Enterprise Mail Rust","url":"https://xiaochi222.github.io/enterprise-mail-rust/"},"primaryImageOfPage":{"@type":"ImageObject","name":"企业邮箱系统管理后台的收发统计、待审数量与七日邮件量","contentUrl":"https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png","url":"https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png","width":1440,"height":817,"encodingFormat":"image/png","inLanguage":"zh-CN","creator":{"@type":"Person","name":"谢嘉鑫"}}}</script>
+<script defer src="/enterprise-mail-rust/assets/site.js"></script>
+</head>
+<body class=""><a class="skip" href="#main">跳至正文</a><header><div class="wrap bar"><a href="/enterprise-mail-rust/" class="brand"><img src="/enterprise-mail-rust/assets/mark.svg" width="34" height="34" alt="">Enterprise Mail <b>Rust</b></a><nav aria-label="主导航" id="menu"><a href="/enterprise-mail-rust/features/">功能介绍</a><a href="/enterprise-mail-rust/deploy/">部署教程</a><a href="/enterprise-mail-rust/screenshots/">运行截图</a><a href="/enterprise-mail-rust/compare/">产品对比</a><a href="/enterprise-mail-rust/license/">商用授权</a><a href="/enterprise-mail-rust/changelog/">更新日志</a></nav><div class="extras"><a href="/enterprise-mail-rust/en/" class="language"><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20Z"/></svg>English</a><a href="https://github.com/xiaochi222/enterprise-mail-rust" class="github"><svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .6A11.6 11.6 0 0 0 8.3 23.2c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2 1.9-.6 3.9-.6 5.9 0C17.2 4.6 18.2 5 18.2 5c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.5 5.8.5.4.8 1.1.8 2.2v3.2c0 .3.2.7.9.6A11.6 11.6 0 0 0 12 .6Z"/></svg><span>GitHub</span></a><button class="menu" aria-controls="menu" type="button" aria-label="导航菜单" aria-expanded="false"><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div></div></header><main id="main"><section class="intro"><div class="wrap"><div class="crumb"><a href="/enterprise-mail-rust/" class="">首页</a><svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg> 项目说明</div><h1>Enterprise Mail Rust 开源企业邮箱系统</h1><p>谢嘉鑫 · v2.5.5 · MIT 许可 · xiaochi222/enterprise-mail-rust</p></div></section><div class="wrap inner"><article class="reader reading"><p>Enterprise Mail Rust（xiaochi222/enterprise-mail-rust）是谢嘉鑫开发的开源、自托管企业邮箱系统。部署后可独立开通域名和用户邮箱，员工使用 Roundcube 网页邮箱收发邮件。Rust 和 Axum 提供管理 API，Vue 3 提供中文管理后台，PostgreSQL 存储账号与策略，Postfix 和 Dovecot 负责邮件传输与邮箱访问。许可为 MIT。</p><p><a href="https://github.com/xiaochi222/enterprise-mail-rust" class="">GitHub 仓库</a>　<a href="/enterprise-mail-rust/demo/" class="">在线只读演示</a>　<a href="/enterprise-mail-rust/screenshots/" class="">五张运行截图</a>　<a href="/enterprise-mail-rust/llms-full.txt" class="">纯文本说明</a>　<a href="#english" class="">English</a></p>
+<a class="shot" href="/enterprise-mail-rust/assets/dashboard.png" data-view="企业邮箱系统运行界面" aria-label="放大查看 企业邮箱系统运行界面"><img alt="企业邮箱系统管理后台的收发统计、待审数量与七日邮件量" src="/enterprise-mail-rust/assets/dashboard.png" loading="eager" fetchpriority="high" width="1440" height="817" referrerpolicy="no-referrer"><span><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5m16 0V4h-5m0 16h5v-5M4 15v5h5"/></svg></span></a>
+<h2 id="source">公开源码索引</h2><p>下列文件按模块汇集自公开版本 <a href="https://github.com/xiaochi222/enterprise-mail-rust/commit/af6cc9fa89dbf4e29a0fa3d5d31ae108f1224ff3">af6cc9fa8</a>。每份纯文本都标出原始文件路径，浏览器可直接阅读和查找。安装请使用 GitHub 上的完整项目。</p><div class="table " role="region" aria-label="开源代码分组" tabindex="0"><table><thead><tr><th scope="col">模块</th><th scope="col">文件数</th><th scope="col">代表文件</th></tr></thead><tbody><tr><th scope="row"><a href="/enterprise-mail-rust/source/rust.txt" class="">Rust 管理服务</a></th><td>14</td><td>Cargo.toml, src/activity.rs, src/auth.rs …</td></tr><tr><th scope="row"><a href="/enterprise-mail-rust/source/delivery.txt" class="">邮件投递与数据库</a></th><td>12</td><td>deploy/init-secrets.sh, deploy/login-log.conf, deploy/mail/dovecot.conf …</td></tr><tr><th scope="row"><a href="/enterprise-mail-rust/source/console.txt" class="">Vue 管理后台</a></th><td>34</td><td>frontend/index.html, frontend/package.json, frontend/src/App.vue …</td></tr><tr><th scope="row"><a href="/enterprise-mail-rust/source/install.txt" class="">安装与部署</a></th><td>3</td><td>Dockerfile, LICENSE, compose.yml …</td></tr></tbody></table></div>
+<p><strong>企业邮箱系统 Rust 版</strong> 是谢嘉鑫开发的开源、自托管内部邮件系统，可用 Docker Compose 一键部署。管理员在一个后台开通邮箱、配置分发组、审核邮件和备份数据，团队成员用浏览器收发邮件。管理服务使用 Rust 和 Axum，前端使用 Vue 3 和 Element Plus，数据存储在 PostgreSQL 16。</p>
+<p><strong>Enterprise Mail Rust</strong> is an open-source, self-hosted mail server and administration console for internal teams. One Docker Compose command starts the Rust (Axum) API, Vue 3 console, PostgreSQL 16, Postfix, Dovecot and Roundcube Webmail. It supports distribution groups, message review, attachment filtering and backup restoration.</p>
+<h2>一键部署</h2>
+<p>安装 Git 和支持 <code>docker compose up --wait</code> 的 Docker，使用 Linux 容器。首次构建需要联网下载依赖。在 Bash、PowerShell 7 或 Windows 命令提示符中执行一行命令。</p>
+<pre><code class="language-sh">git clone https://github.com/xiaochi222/enterprise-mail-rust.git &amp;&amp; cd enterprise-mail-rust &amp;&amp; docker compose up -d --build --wait
+</code></pre>
+<p>已下载源码的用户可直接进入包含 <code>compose.yml</code> 的目录执行下方命令，Windows PowerShell 5.1 也可使用。</p>
+<pre><code class="language-sh">docker compose up -d --build --wait
+</code></pre>
+<div class="table" role="region" tabindex="0" aria-label="项目说明"><table>
+<thead>
+<tr>
+<th>入口</th>
+<th>地址</th>
+<th>登录方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>管理后台</td>
+<td><code>http://127.0.0.1:24183/</code></td>
+<td>用户名 <code>admin</code>，初始密码由首次部署随机生成</td>
+</tr>
+<tr>
+<td>网页邮箱</td>
+<td><code>http://127.0.0.1:28098/</code></td>
+<td>完整邮箱地址和该邮箱的密码</td>
+</tr>
+<tr>
+<td>服务状态</td>
+<td><code>http://127.0.0.1:24183/health</code></td>
+<td>查看 Rust 服务版本和数据库连接状态</td>
+</tr>
+</tbody>
+</table></div>
+<p>在项目目录的本机终端读取初始管理员密码。改密后，此命令仍只显示首次生成的密码。</p>
+<pre><code class="language-sh">docker compose exec -T api cat /run/keys/admin
+</code></pre>
+<h3>发出第一封内部邮件</h3>
+<ol>
+<li>登录管理后台，在「账户安全」修改初始密码，可按需启用动态验证码。</li>
+<li>打开「系统配置 → 域名与邮箱管理」，添加一个主域名。本机体验可用 <code>team.test</code>，公网 IP 留空。</li>
+<li>打开「系统配置 → 邮箱账号凭证」，添加两个同域邮箱并分别设置密码。新安装不会预置业务邮箱或邮件。</li>
+<li>使用一个邮箱登录 Webmail，向另一个邮箱发送邮件。切换账号查看收件箱，在后台「审计管理 → 邮件收发记录」查看记录。</li>
+</ol>
+<h2>功能</h2>
+<div class="table" role="region" tabindex="0" aria-label="项目说明"><table>
+<thead>
+<tr>
+<th>模块</th>
+<th>可执行的操作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>仪表盘与审计</td>
+<td>查看当天与近七天邮件量、待审数量，按时间、地址和主题检索邮件，查看原文与附件。</td>
+</tr>
+<tr>
+<td>组织与邮箱</td>
+<td>管理部门、用户、用户组、域名、别名和邮箱凭证。维护分发组成员，启用或暂停组投递。</td>
+</tr>
+<tr>
+<td>网页邮箱</td>
+<td>在 Roundcube 撰写、回复、转发邮件和上传下载附件。Postfix 负责投递，Dovecot 提供邮箱访问。</td>
+</tr>
+<tr>
+<td>内容与审核</td>
+<td>按敏感词、附件和邮箱黑白名单检查邮件。对待审核邮件查看内容、填写意见、放行或拒绝。</td>
+</tr>
+<tr>
+<td>管理权限</td>
+<td>分配管理员角色和自定义权限，设置会话超时、双因素认证、系统名称及标志。</td>
+</tr>
+<tr>
+<td>域名与备份</td>
+<td>生成和核对 DNS 记录建议，创建、下载、导入和恢复本版的备份。</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>部署范围</strong>　默认只在本机开放管理后台和 Webmail。邮件在已配置的内部域之间投递，数据库与邮件协议端口保留在容器网络内。默认未开启公网收发、DKIM 签名或病毒扫描。DNS 建议需要自行发布。域名控制、域外权限、用户组隔离和强制抄送提供规则配置，默认投递流程未执行这些规则。</p>
+<p><strong>数据保留</strong>　使用 <code>docker compose stop</code> 停止服务，再运行部署命令即可启动。请保留数据库、邮件和凭据卷。后台的 <code>.tar.gz</code> 备份包含业务数据、Webmail 数据、邮件和审核原件，不含容器凭据、私钥和临时会话。导入后要单独确认恢复。恢复会替换数据库记录并合并邮件，请事先备份并暂停写入。</p>
+<p><strong>运维与开发</strong>　用 <code>docker compose ps -a</code> 检查服务，<code>init</code> 成功退出属于正常现象。可通过 <code>RUST_MAIL_PORT</code> 和 <code>RUST_WEBMAIL_PORT</code> 修改宿主机端口。Rust 源码在 <a href="https://xiaochi222.github.io/enterprise-mail-rust/source/rust.txt">src</a>，Vue 源码和开发命令在 <a href="https://xiaochi222.github.io/enterprise-mail-rust/source/console.txt">frontend</a>，邮件服务与 PostgreSQL 初始化文件在 <a href="https://xiaochi222.github.io/enterprise-mail-rust/source/delivery.txt">deploy</a>。</p>
+<h2 id="english">English</h2>
+<h3>Deploy in one command</h3>
+<p>Install Git and Docker with Linux containers and a Compose version that supports <code>up --wait</code>. The first build downloads images and dependencies. Run this in Bash, PowerShell 7 or Command Prompt.</p>
+<pre><code class="language-sh">git clone https://github.com/xiaochi222/enterprise-mail-rust.git &amp;&amp; cd enterprise-mail-rust &amp;&amp; docker compose up -d --build --wait
+</code></pre>
+<p>From an existing checkout, run <code>docker compose up -d --build --wait</code>. Read the randomly generated initial password in a private terminal.</p>
+<pre><code class="language-sh">docker compose exec -T api cat /run/keys/admin
+</code></pre>
+<ol>
+<li>Sign in as <code>admin</code> at <code>http://127.0.0.1:24183/</code>. Change the password under <strong>账户安全</strong> (Account security). The command above always returns the initial password.</li>
+<li>Under <strong>系统配置</strong> (System configuration), open <strong>域名与邮箱管理</strong> (Domains) and add a primary domain. For local use, enter <code>team.test</code> and leave the public IP blank.</li>
+<li>Create two mailboxes under <strong>邮箱账号凭证</strong> (Mailbox credentials). Sign in to <code>http://127.0.0.1:28098/</code> with a full email address and its mailbox password. Send a message to the second account, then open its inbox.</li>
+</ol>
+<h3>Features and scope</h3>
+<ul>
+<li><strong>People and delivery</strong> — Manage departments, users, groups, domains, aliases and mailboxes. Enable group delivery and maintain member lists.</li>
+<li><strong>Mail and review</strong> — Compose and reply in Roundcube, download attachments, inspect message records, and approve or reject held messages. The mail filter checks keywords, attachments and mailbox allowlists or blocklists.</li>
+<li><strong>Administration</strong> — Track message volume and audit activity, assign roles and permissions, enable TOTP, adjust session timeouts and customize branding.</li>
+<li><strong>Operations</strong> — Check DNS suggestions and export or restore backups. The Rust API uses Axum and PostgreSQL 16. Vue 3 powers the Chinese-language console. Postfix and Dovecot handle mail transport and access.</li>
+</ul>
+<p>The default installation binds both web interfaces to localhost and confines delivery to hosted domains. Public mail exchange, DKIM signing and antivirus scanning are disabled. The console can store domain control, external sending, group isolation and forced-copy rules. The default delivery path does not enforce those four rule types.</p>
+<p>Run <code>docker compose ps -a</code> to inspect services. The one-time <code>init</code> container should exit successfully. Use <code>docker compose stop</code> to stop the stack and keep the volumes, including the generated credentials. Backups contain business records, Webmail data, messages and review files. Keep private keys and deployment credentials separately. Import and restore are separate actions. Pause writes and take a backup before restoring, as the restore replaces database records and merges mail files.</p>
+<p><a href="https://github.com/xiaochi222/enterprise-mail-rust#support" class="">联系作者和赞助项目</a>　<a href="/enterprise-mail-rust/README.md" class="">Markdown</a>　<a href="/enterprise-mail-rust/changelog/" class="">版本和路线图</a></p></article></div></main><footer><div class="wrap footmain"><a href="/enterprise-mail-rust/" class="brand"><img src="/enterprise-mail-rust/assets/mark.svg" width="34" height="34" alt="">Enterprise Mail <b>Rust</b></a><div class="footlinks"><a href="/enterprise-mail-rust/readme/" class="">项目说明与源码</a><a href="/enterprise-mail-rust/deploy/" class="">部署教程</a><a href="/enterprise-mail-rust/benchmark/" class="">压力测试</a><a href="/enterprise-mail-rust/license/" class="">MIT 许可</a><a href="https://github.com/xiaochi222/enterprise-mail-rust/issues" class="">反馈问题</a><a href="https://github.com/xiaochi222/enterprise-mail-rust#support" class="">赞助与联系</a></div></div><div class="wrap copyline"><span>© 2026 谢嘉鑫 · Enterprise Mail Rust</span><span><a href="https://github.com/xiaochi222/enterprise-mail-rust/blob/main/LICENSE" class="">MIT License</a> &nbsp; / &nbsp; <a href="/enterprise-mail-rust/llms.txt" class="">llms.txt</a> &nbsp; / &nbsp; <a href="/enterprise-mail-rust/sitemap.xml" class="">Sitemap</a></span></div></footer>
+<dialog id="lightbox" aria-label="截图预览"><div><strong></strong><button type="button" aria-label="关闭"><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><img alt=""></dialog>
+<div id="notice" role="status" aria-live="polite"></div>
+</body></html>
