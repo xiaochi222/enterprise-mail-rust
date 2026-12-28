@@ -1,0 +1,89 @@
+* { box-sizing: border-box; }
+html, body, #app { margin: 0; min-height: 100%; }
+body {
+  font: 14px/1.5 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  color: #24344b;
+  background: #f3f6fa;
+  --el-color-primary: #2468d6;
+  --el-color-primary-light-9: #eef5ff;
+  --el-border-radius-base: 6px;
+}
+button { font: inherit; }
+.shell {
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  overflow: hidden;
+}
+.sidebar { width: 226px; flex-shrink: 0; background: #243953; overflow-y: auto; }
+.sidebar .el-menu { border: 0; }
+.sidebar .el-menu-item, .sidebar .el-sub-menu__title { height: 48px; }
+.sidebar .el-sub-menu .el-menu-item { height: 42px; padding-left: 50px; background: #1e3047; }
+.sidebar .el-menu-item.is-active { background: #2765bf; }
+.brand, .topbar, .profile, .card-header { display: flex; align-items: center; }
+.brand { gap: 10px; color: #fff; padding: 18px 20px; min-height: 64px; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.brand img { width: 30px; height: 30px; object-fit: contain; }
+.workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.topbar { height: 64px; flex-shrink: 0; padding: 0 24px; gap: 16px; background: white; border-bottom: 1px solid #e5eaf2; }
+.topbar h1 { font-weight: 600; font-size: 18px; margin: 0; }
+.version { color: #758399; font-size: 12px; }
+.role-tag { margin-left: auto; }
+.profile, .menu-toggle { border: 0; background: none; cursor: pointer; gap: 8px; color: #425573; padding: 5px 0; }
+.profile span { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-toggle, .menu-backdrop { display: none; }
+.page { overflow: auto; min-height: 0; flex: 1; }
+.page-container { padding: 20px; }
+.page .el-card { border: 1px solid #e4eaf2; border-radius: 10px; box-shadow: 0 2px 6px #233d6006; }
+.page .el-card__header { color: #24344b; font-weight: 600; font-size: 16px; }
+.card-header { justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.el-dialog { max-width: calc(100vw - 32px); overflow-wrap: anywhere; border-radius: 12px; }
+.el-message-box { max-width: calc(100vw - 32px); }
+.el-table { --el-table-header-bg-color: #f6f8fb; --el-table-header-text-color: #45546a; }
+.el-table .cell { word-break: normal; overflow-wrap: anywhere; }
+.el-tag { max-width: 100%; }
+.el-pagination { max-width: 100%; overflow-x: auto; padding-bottom: 4px; }
+.el-form--inline .el-select { min-width: 120px; }
+.el-form--inline .el-input { max-width: 100%; }
+.el-form-item__content { min-width: 0; }
+.el-form-item__content .el-radio, .el-form-item__content .el-checkbox { white-space: normal; height: auto; min-height: 32px; }
+.el-dialog__footer { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.el-dialog__footer .el-button + .el-button { margin-left: 0; }
+@media (max-width: 900px) {
+  .sidebar { display: none; position: fixed; inset: 0 auto 0 0; z-index: 1001; }
+  .sidebar.open { display: block; }
+  .menu-backdrop { display: block; position: fixed; inset: 0; background: #08162866; border: none; z-index: 1000; }
+  .menu-toggle { display: flex; }
+  .topbar { padding: 0 16px; gap: 12px; height: 56px; }
+  .version { display: none; }
+}
+@media (max-width: 640px) {
+  .topbar h1 { font-size: 16px; margin-right: auto; }
+  .role-tag { display: none; }
+  .profile span { max-width: 90px; }
+  .page > div, .page > section { padding: 12px !important; }
+  .page .el-card { --el-card-padding: 14px; }
+  .el-dialog { max-width: calc(100vw - 16px); --el-dialog-margin-top: 5vh; }
+  .el-dialog .el-form-item { display: block; }
+  .el-dialog .el-form-item__label { width: auto !important; height: auto; line-height: 1.6; margin-bottom: 6px; }
+  .el-dialog .el-form-item__content { margin-left: 0 !important; }
+  .el-dialog .el-form-item__error { position: relative; }
+  .el-form--inline .el-form-item { width: 100%; margin-right: 0; }
+  .el-form--inline .el-form-item__content > .el-select,
+  .el-form--inline .el-form-item__content > .el-input { width: 100% !important; }
+  .el-form--inline .el-form-item__label { min-width: 70px; }
+  .el-pagination .el-pagination__jump, .el-pagination .el-pagination__sizes { display: none; }
+  .el-pagination { justify-content: flex-start !important; flex-wrap: wrap; }
+  .el-descriptions__table { table-layout: fixed; }
+  .el-descriptions__content { overflow-wrap: anywhere; }
+  /* 窄屏上固定的操作列会挡住整行数据，和其他列一起横向滚动。 */
+  .el-table .el-table__cell:is(.el-table-fixed-column--left, .el-table-fixed-column--right) {
+    position: static !important;
+    box-shadow: none !important;
+  }
+  .el-table .el-table__cell:is(.el-table-fixed-column--left, .el-table-fixed-column--right)::before { display: none !important; }
+  .el-table .el-scrollbar__bar.is-horizontal { display: block !important; opacity: 1; }
+  .el-form-item__content > :is(.el-input, .el-select, .el-date-editor) { max-width: 100%; }
+  .el-dialog__body .el-input-number { max-width: 100%; }
+  .el-tabs__nav-wrap { max-width: 100%; }
+  .el-radio-group { row-gap: 5px; }
+}

@@ -1,0 +1,14 @@
+# 原始收件地址先经邮件钩子，再由重新注入端口展开别名和分发组。
+submission inet n - n - - smtpd
+  -o syslog_name=postfix/submission
+  -o content_filter=mailhook:dummy
+  -o receive_override_options=no_address_mappings
+mailhook unix - n n - 10 pipe
+  flags=Rq user=vmail null_sender=<> argv=/usr/bin/python3 /usr/local/bin/mail_hook.py smtp ${sender} ${recipient}
+# 仅用于本机过滤器和同一内部网络的审核服务，不得映射至宿主机。
+10026 inet n - n - - smtpd
+  -o content_filter=
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_tls_security_level=none
+  -o smtpd_sender_restrictions=
+  -o smtpd_recipient_restrictions=reject_unlisted_recipient,reject_unauth_destination

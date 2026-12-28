@@ -1,0 +1,48 @@
+[package]
+name = "mail-admin"
+version = "2.5.5"
+edition = "2024"
+rust-version = "1.88"
+authors = ["谢嘉鑫"]
+license = "MIT"
+description = "企业邮箱系统 Rust 版，提供管理 API、邮件审核和归档服务"
+repository = "https://github.com/xiaochi222/enterprise-mail-rust"
+keywords = ["email", "webmail", "self-hosted", "postgresql", "axum"]
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower-http = { version = "0.6", features = ["fs", "trace"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+deadpool-postgres = "0.14"
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+bytes = "1"
+futures-util = "0.3"
+chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+bcrypt = "0.17"
+totp-rs = "5"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+data-encoding = "2"
+sha2 = "0.10"
+subtle = "2"
+hex = "0.4"
+rand = "0.8"
+url = "2"
+percent-encoding = "2"
+tempfile = "3"
+flate2 = "1"
+tar = "0.4"
+mailparse = "0.16"
+hickory-resolver = "0.25"
+tokio-stream = "0.1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+opt-level = 2

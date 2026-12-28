@@ -1,0 +1,134 @@
+name: ${RUST_MAIL_PROJECT:-enterprise-mail-rust-pg}
+x-db: &database
+  PGHOST: postgres
+  PGPORT: "5432"
+  PGDATABASE: mail
+  TZ: Asia/Shanghai
+x-health: &health
+  interval: 5s
+  timeout: 5s
+  retries: 36
+  start_period: 15s
+
+services:
+  init:
+    image: debian:bookworm-slim
+    network_mode: none
+    command: ["/bin/sh", "/init.sh"]
+    volumes:
+      - ./deploy/init-secrets.sh:/init.sh:ro
+      - pg_secret:/keys/postgres
+      - api_secret:/keys/api
+      - mail_secret:/keys/mail
+      - web_secret:/keys/web
+
+  postgres:
+    build:
+      context: .
+      target: database
+    environment:
+      POSTGRES_DB: mail
+      POSTGRES_PASSWORD_FILE: /run/keys/root
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8 --auth-host=scram-sha-256"
+      TZ: Asia/Shanghai
+    command: ["postgres", "-c", "timezone=Asia/Shanghai"]
+    depends_on:
+      init: { condition: service_completed_successfully }
+    volumes:
+      - db:/var/lib/postgresql/data
+      - pg_secret:/run/keys:ro
+    networks: [mail]
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/keys/app) psql -h 127.0.0.1 -U mail -d mail -Atqc 'SELECT ga_enabled FROM 管理员 LIMIT 1' >/dev/null"]
+
+  api:
+    build:
+      context: .
+      target: api
+    environment:
+      <<: *database
+    depends_on:
+      postgres: { condition: service_healthy }
+    volumes:
+      - api_secret:/run/keys:ro
+      - uploads:/app/uploads
+      - maildir:/app/mail-storage
+      - audit:/app/audit-storage
+      - spool:/var/spool/mail_audit
+      - dkim:/etc/opendkim/keys
+      - backups:/backups
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+    networks: [mail, entry]
+    ports: ["127.0.0.1:${RUST_MAIL_PORT:-24183}:8000"]
+
+  mailserver:
+    build:
+      context: .
+      target: mailserver
+    hostname: mail.local.test
+    environment:
+      <<: *database
+    depends_on:
+      postgres: { condition: service_healthy }
+    volumes:
+      - mail_secret:/run/keys:ro
+      - maildir:/var/mail/vhosts
+      - audit:/var/mail/audit-storage
+      - spool:/var/spool/mail_audit
+      - postfix:/var/spool/postfix
+      - tls:/etc/mail-tls
+      - public_ca:/var/mail-ca
+    networks: [mail]
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "kill -0 $$(cat /var/spool/postfix/pid/master.pid) && doveadm service status imap-login && pgrep -x mail-activity >/dev/null"]
+
+  roundcube:
+    image: roundcube/roundcubemail:1.6.x-apache
+    entrypoint: ["/bin/sh", "/start-webmail.sh"]
+    environment:
+      TZ: Asia/Shanghai
+      ROUNDCUBEMAIL_DB_TYPE: pgsql
+      ROUNDCUBEMAIL_DB_HOST: postgres
+      ROUNDCUBEMAIL_DB_USER: webmail
+      ROUNDCUBEMAIL_DB_NAME: mail
+      ROUNDCUBEMAIL_DEFAULT_HOST: ssl://mailserver
+      ROUNDCUBEMAIL_DEFAULT_PORT: "993"
+      ROUNDCUBEMAIL_SMTP_SERVER: tls://mailserver
+      ROUNDCUBEMAIL_SMTP_PORT: "587"
+      ROUNDCUBEMAIL_UPLOAD_MAX_FILESIZE: 32M
+    volumes:
+      - web_secret:/run/keys:ro
+      - ./deploy/start-webmail.sh:/start-webmail.sh:ro
+      - uploads:/var/www/html/public_html/branding:ro
+      - public_ca:/var/mail-ca:ro
+      - ./deploy/roundcube.inc.php:/var/roundcube/config/mail.inc.php:ro
+    depends_on:
+      mailserver: { condition: service_healthy }
+    networks: [mail, entry]
+    ports: ["127.0.0.1:${RUST_WEBMAIL_PORT:-28098}:80"]
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "php -r 'exit(str_contains((string)@file_get_contents(\"http://127.0.0.1/\"), \"_user\") ? 0 : 1);'"]
+
+volumes:
+  pg_secret:
+  api_secret:
+  web_secret:
+  mail_secret:
+  db:
+  maildir:
+  audit:
+  spool:
+  postfix:
+  dkim:
+  tls:
+  public_ca:
+  backups:
+  uploads:
+networks:
+  mail: { internal: true }
+  entry: { driver: bridge }
