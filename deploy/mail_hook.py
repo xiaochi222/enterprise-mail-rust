@@ -16,7 +16,6 @@ import json
 from email.parser import BytesParser
 from email.utils import getaddresses
 import base64
-import smtplib
 import re
 from email.policy import default
 import psycopg2
@@ -25,6 +24,10 @@ import socket
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+sys.path.insert(0, '/opt/mail')
+from policy import Denied, event, plan
+from delivery import deliver, Unconfirmed
 
 
 def report_pipe_error(message):
@@ -39,7 +42,7 @@ logging.raiseExceptions = False
 debug_logger = logging.getLogger('mail_hook_debug')
 debug_logger.propagate = False
 try:
-    DEBUG_LOG_FILE = '/var/spool/postfix/mail_hook_logs/debug.log'
+    DEBUG_LOG_FILE = os.environ.get('MAIL_LOG_FILE', '/var/spool/postfix/mail_hook_logs/debug.log')
     debug_logger.setLevel(logging.WARNING)
     handler = RotatingFileHandler(DEBUG_LOG_FILE, maxBytes=10*1024*1024, backupCount=3)
     handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
@@ -89,7 +92,8 @@ def get_attachments_info(msg):
         if not is_attachment:
             continue
 
-        if filename:
+        if is_attachment:
+            filename = filename or 'attachment.bin'
             attachment_count += 1
             # 获取文件扩展名和类型
             file_ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
@@ -137,6 +141,8 @@ def extract_email_info(raw_email, direction="发送"):
     msg = BytesParser(policy=default).parsebytes(raw_email)
     try:
         archived = raw_email.decode('utf-8')
+        if '\x00' in archived or archived.startswith('!mail-system-base64!\n'):
+            archived = '!mail-system-base64!\n' + base64.b64encode(raw_email).decode('ascii')
     except UnicodeDecodeError:
         archived = '!mail-system-base64!\n' + base64.b64encode(raw_email).decode('ascii')
 
@@ -185,7 +191,8 @@ def extract_email_info(raw_email, direction="发送"):
     }
 
     debug_logger.debug(f"[邮件解析] 返回email_info, 附件列表字段: {result['附件列表']}")
-    return result
+    return {k: v.replace('\x00', '\ufffd').replace('\\u0000', '\\ufffd') if isinstance(v, str) and k != '邮件原始内容' else v
+            for k, v in result.items()}
 
 def get_account_id(email_address):
     """根据邮箱地址获取账号ID"""
@@ -252,7 +259,7 @@ def check_sensitive_words(text):
         cursor.close()
         conn.close()
 
-def check_attachment_filters(attachments_info, attachment_count, total_size):
+def check_attachment_filters(attachments_info, attachment_count, total_size, raw=None):
     """
     检查附件是否触发过滤规则
     参数:
@@ -353,9 +360,40 @@ def check_attachment_filters(attachments_info, attachment_count, total_size):
                     if not max_action or actions.get(action, 0) > actions.get(max_action, 0):
                         max_action = action
 
-            except Exception as e:
-                debug_logger.debug(f"[附件过滤] 规则检查失败 ({rule_name}): {e}")
-                continue
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError('附件过滤条件无效') from exc
+
+        # The separate /attachment-rules API uses extension lists, size in MiB,
+        # item count, or a literal in a decoded text attachment.
+        cursor.execute('SELECT 规则名称,规则类型,规则条件,处理动作 FROM 附件规则 WHERE 状态=1 ORDER BY id')
+        texts = None
+        for name, kind, value, action in cursor.fetchall():
+            if kind == '文件类型':
+                exts = {ext.strip().lstrip('.').lower() for ext in value.split(',')}
+                matched = any(a.get('文件扩展名', '').lower() in exts for a in attachments_info)
+            elif kind in ('文件大小', '附件数量'):
+                threshold = int(value.strip())
+                matched = total_size > threshold * 1024 * 1024 if kind == '文件大小' else attachment_count > threshold
+            elif kind == '内容检测':
+                if texts is None:
+                    texts = []
+                    for part in BytesParser(policy=default).parsebytes(raw or b'').walk():
+                        if part.get_content_maintype() == 'text' and (part.is_attachment() or part.get_filename()):
+                            payload = part.get_payload(decode=True) or b''
+                            try:
+                                texts.append(payload.decode(part.get_content_charset() or 'utf-8', errors='replace'))
+                            except LookupError:
+                                texts.append(payload.decode('utf-8', errors='replace'))
+                matched = any(value in text for text in texts)
+            else:
+                raise ValueError('Unknown attachment rule')
+            if matched:
+                risk = '低' if action == '告警' else '高'
+                matched_rules.append(dict(keyword=name, risk_level=risk, action=action, detail=kind))
+                if risk_levels[risk] > risk_levels[max_risk_level]:
+                    max_risk_level = risk
+                if actions[action] > actions.get(max_action, 0):
+                    max_action = action
 
         debug_logger.debug(f"[附件过滤] 检测完成: 风险={max_risk_level}, 动作={max_action}, 匹配数={len(matched_rules)}")
         return max_risk_level, matched_rules, max_action
@@ -404,7 +442,7 @@ def create_audit_record(cursor, mail_id, matched_words, risk_level, action, emai
     # 构建触发原因（区分敏感词和附件过滤）
     trigger_parts = []
     for rule in matched_words:
-        category = {'blackwhitelist': '邮箱黑白名单', 'group': '分发组审核'}.get(
+        category = {'blackwhitelist': '邮箱黑白名单', 'group': '分发组审核', 'review': '邮件审核规则', 'scan': '邮件隔离'}.get(
             rule.get('type'), '附件过滤' if rule.get('detail') else '敏感词')
         trigger_parts.append(f"{category}: {rule['keyword']}" + (f"({rule['detail']})" if rule.get('detail') else ''))
     trigger_reason = '检测到 ' + '；'.join(trigger_parts) if trigger_parts else '未知触发原因'
@@ -412,9 +450,17 @@ def create_audit_record(cursor, mail_id, matched_words, risk_level, action, emai
     # 获取默认审核人(可以配置为管理员邮箱)
     default_auditor = next((r['auditor'] for r in matched_words if r.get('auditor')), "admin@" + os.environ.get("MAIL_DOMAIN", "localhost"))
 
-    # 计算超时时间(24小时后)
-    import datetime
-    timeout = datetime.datetime.now() + datetime.timedelta(hours=24)
+    # Never auto-release a message with an independent hold (content, address or group).
+    timed = [r for r in matched_words if r.get('type') == 'review']
+    hours = min((max(1, min(8760, r.get('hours') or 24)) for r in timed), default=24)
+    on_expire = None
+    if timed and held:
+        if any(r.get('expired') == '自动拒绝' for r in timed):
+            on_expire = '自动拒绝'
+        elif len(timed) == len(matched_words) and all(r.get('expired') == '自动放行' for r in timed):
+            on_expire = '自动放行'
+            hours = max(max(1, min(8760, r.get('hours') or 24)) for r in timed)
+
 
     mail_file_path = None
     if held:
@@ -430,8 +476,8 @@ def create_audit_record(cursor, mail_id, matched_words, risk_level, action, emai
     sql = """
         INSERT INTO 待审核邮件
         (邮件id, 发件人, 收件人, 抄送, 主题, 正文摘要, 邮件大小,
-         审核人邮箱, 审核状态, 超时时间, 审核意见, 邮件原文路径, 附件信息, 风险级别, 触发规则)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+         审核人邮箱, 审核状态, 超时时间, 审核意见, 邮件原文路径, 附件信息, 风险级别, 触发规则, 到期动作)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW() + %s * INTERVAL '1 hour', %s, %s, %s, %s, %s, %s)
     """
 
     # 构建审核意见(包含触发原因和处理建议)
@@ -466,18 +512,18 @@ def create_audit_record(cursor, mail_id, matched_words, risk_level, action, emai
         email_info.get('邮件大小', 0),
         default_auditor,  # 审核人邮箱
         "待审核" if held else "已放行",
-        timeout,  # 超时时间
+        hours,  # 超时时间以数据库时区计算
         audit_note,  # 审核意见
         mail_file_path,  # 邮件原文路径
         attachment_info,  # 附件信息（JSON格式）
         risk_level,  # 风险级别
-        trigger_rules_text[:255]  # 触发规则
+        trigger_rules_text[:255], on_expire
     )
 
     cursor.execute(sql, values)
 
 
-def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=None, server_ip=None, raw_email=None, awaiting_smtp=False):
+def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=None, server_ip=None, raw_email=None, awaiting_smtp=False, route=None):
     """保存邮件记录到数据库"""
     if debug_logger:
         debug_logger.info(f"===== save_mail_record 开始 =====")
@@ -537,7 +583,7 @@ def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=
             attachment_risk, attachment_matched, attachment_action = check_attachment_filters(
                 attachments_list,
                 email_info['附件数量'],
-                total_attachment_size
+                total_attachment_size, raw_email
             )
 
             # 合并附件过滤结果到敏感词检测结果
@@ -557,59 +603,37 @@ def save_mail_record(email_info, direction="发送", protocol="SMTP", client_ip=
             else:
                 debug_logger.debug(f"[邮件记录] 未匹配到附件过滤规则")
 
-        if debug_logger:
-            debug_logger.info(f"===== 准备执行黑白名单检查 =====")
-            debug_logger.info(f"发件人: {email_info['发件人']}")
-            debug_logger.info(f"收件人: {email_info['收件人']}")
-            debug_logger.info(f"方向: {direction}")
-
-        debug_logger.debug(f"[邮件记录] ===== 开始黑白名单检查 =====")
-        debug_logger.debug(f"[邮件记录] 发件人: {email_info['发件人']}")
-        debug_logger.debug(f"[邮件记录] 收件人: {email_info['收件人']}")
-        debug_logger.debug(f"[邮件记录] 方向: {direction}")
-        debug_logger.debug(f"[邮件记录] 准备调用黑白名单检查")
-        is_blocked_by_bw, bw_reason, bw_rule_name = check_blackwhitelist_rules(
-            email_info['发件人'],
-            email_info['收件人'],
-            direction
-        )
-        if debug_logger:
-            debug_logger.info(f"===== 黑白名单检查完成 =====")
-            debug_logger.info(f"拦截结果: {is_blocked_by_bw}")
-            debug_logger.info(f"拦截原因: {bw_reason}")
-            debug_logger.info(f"规则名称: {bw_rule_name}")
-
-        debug_logger.debug(f"[邮件记录] ===== 黑白名单检查完成 =====")
-        debug_logger.debug(f"[黑白名单检查] 检查结果: 拦截={is_blocked_by_bw}, 规则={bw_rule_name}")
-        if is_blocked_by_bw:
-            matched_words.append({
-                'keyword': bw_rule_name,
-                'risk_level': '高',
-                'action': '拦截',
-                'detail': bw_reason,
-                'type': 'blackwhitelist'
-            })
-            risk_levels = {'无': 0, '低': 1, '中': 2, '高': 3, '严重': 4}
-            if risk_levels.get('高', 0) > risk_levels.get(risk_level, 0):
+        if route is not None:
+            blocked = route.restricted
+            reviews = route.reviews
+        else:
+            hit, _, name = check_blackwhitelist_rules(email_info['发件人'], email_info['收件人'], direction)
+            blocked = [name] if hit else []
+            reviews = []
+        if blocked:
+            matched_words.extend(dict(keyword=name, type='blackwhitelist',
+                                      risk_level='高', action='拦截') for name in blocked)
+            if risk_level != '严重':
                 risk_level = '高'
             max_action = '拦截'
-
-        # Postfix 按单个信封收件人调用钩子，审核通过后才展开分发组。
-        group = None
-        if awaiting_smtp:
-            recipient = re.sub(r'\+[^@]*@', '@', email_info['收件人'], count=1)
-            cursor.execute("SELECT 组邮箱, 管理员邮箱 FROM 邮件分发组 WHERE 组邮箱=%s "
-                           "AND 状态=1 AND 投递启用=1 AND 需要审核=1", (recipient,))
-            group = cursor.fetchone()
-        if group is not None:
-            matched_words.append({'keyword': group[0],
-                                  'type': 'group', 'auditor': group[1]})
+        if reviews:
+            matched_words.extend(reviews)
             if max_action != '拦截':
                 max_action = '审核'
             if risk_level == '无':
                 risk_level = '低'
+        # Rspamd marks suspicious mail (including DMARC quarantine)
+        # before the mail filter. This flag can only add a hold, never waive one.
+        if raw_email and Path('/run/mail-public').exists():
+            headers = BytesParser(policy=default).parsebytes(raw_email, headersonly=True)
+            if any(str(v).strip().lower() == 'yes' for v in headers.get_all('X-Spam', [])):
+                matched_words.append(dict(keyword='Rspamd 隔离标记', type='scan', risk_level='高', action='审核'))
+                if risk_level != '严重':
+                    risk_level = '高'
+                if max_action != '拦截':
+                    max_action = '审核'
         # 附件规则的处理动作已并入 max_action。告警只记审查记录，不扣留邮件。
-        should_block = bool(is_blocked_by_bw or max_action in ('审核', '拦截'))
+        should_block = max_action in ('审核', '拦截')
         send_status = '待发送' if should_block or awaiting_smtp else '成功'
 
         # 插入邮件记录
@@ -695,37 +719,43 @@ def finish_smtp_record(record_id, error=None):
 
 def main_smtp_hook():
     record_id = None
+    incoming = sys.argv[1] == 'inbound'
+    direction = '接收' if incoming else '发送'
     raw_email = sys.stdin.buffer.read()
     try:
-        email_info = extract_email_info(raw_email)
+        email_info = extract_email_info(raw_email, direction)
         sender, recipients = smtp_envelope(email_info, sys.argv[2:])
-        email_info['发件人'] = sender
-        email_info['收件人'] = ','.join(recipients)
-        record_id, held, _ = save_mail_record(email_info, protocol="SMTP", client_ip=os.environ.get('CLIENT_ADDRESS'),
-                                           raw_email=raw_email, awaiting_smtp=True)
+        if len(recipients) != 1:
+            raise ValueError('每次投递必须对应一个信封收件人')
+        dest = recipients[0]
+        email_info['发件人'], email_info['收件人'] = sender, dest
+        with get_db() as db, db.cursor() as cursor:
+            try:
+                route = plan(cursor, sender, dest, incoming)
+            except Denied as err:
+                # Policy changed after RCPT. Preserve an audit entry without
+                # generating backscatter to an unverified Internet sender.
+                event(cursor, sender, dest, str(err))
+                return
+        record_id, held, _ = save_mail_record(
+            email_info, direction=direction, protocol='SMTP', client_ip=os.environ.get('CLIENT_ADDRESS'),
+            raw_email=raw_email, awaiting_smtp=True, route=route)
         if held:
             return
-        # Submit one DATA transaction after *all* RCPT commands succeed.
-        # This keeps a multi-recipient retry from duplicating partial delivery.
-        smtp = smtplib.SMTP('127.0.0.1', 10026, timeout=30)
         try:
-            smtp.ehlo_or_helo_if_needed()
-            code, reply = smtp.mail(sender)
-            if not 200 <= code < 300:
-                raise smtplib.SMTPResponseException(code, reply)
-            for recipient in recipients:
-                code, reply = smtp.rcpt(recipient)
-                if not 200 <= code < 300:
-                    raise smtplib.SMTPResponseException(code, reply)
-            code, reply = smtp.data(re.sub(br'\r?\n', b'\r\n', raw_email))
-            if not 200 <= code < 300:
-                raise smtplib.SMTPResponseException(code, reply)
-        finally:
-            smtp.close()
+            deliver(sender, route, raw_email, record_id)
+        except (Denied, Unconfirmed) as err:
+            reason = str(err) if isinstance(err, Denied) else '未收到队列确认，请人工核对'
+            finish_smtp_record(record_id, reason)
+            if isinstance(err, Denied):
+                with get_db() as db, db.cursor() as cursor:
+                    event(cursor, sender, dest, reason, log_id=record_id)
+            return
     except Exception as exc:
         if record_id is not None:
-            finish_smtp_record(record_id, exc)
-        report_pipe_error(f"邮件处理失败: {exc}")
+            finish_smtp_record(record_id, type(exc).__name__)
+        debug_logger.exception("投递失败，等待 Postfix 重试")
+        report_pipe_error(f"Temporary delivery failure ({type(exc).__name__})")
         sys.exit(75)
     finish_smtp_record(record_id)
 
@@ -766,9 +796,9 @@ def main_delivery_hook():
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "delivery"
-    if mode == "smtp":
+    if mode in ("smtp", "inbound"):
         main_smtp_hook()
     elif mode == "delivery":
         main_delivery_hook()
     else:
-        sys.exit("Usage: mail_hook.py [smtp|delivery]")
+        sys.exit("Usage: mail_hook.py [smtp|inbound|delivery]")

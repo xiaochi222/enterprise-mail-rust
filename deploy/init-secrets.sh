@@ -20,6 +20,9 @@ for key in root app router hook web; do
     chmod 0400 "/keys/postgres/$key"
 done
 generate /keys/api/admin 16
+if [ -n "${MAIL_INITIAL_SENDER:-}" ] && [ ! -e /keys/postgres/initialized ]; then
+    generate /keys/api/first-mail 24
+fi
 generate /keys/web/session 12
 install -m 0400 /keys/postgres/app /keys/api/app
 install -m 0400 /keys/postgres/router /keys/mail/router

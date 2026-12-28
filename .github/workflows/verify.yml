@@ -14,8 +14,22 @@ jobs:
   delivery:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: postfix-dovecot
+            files: compose.yml
+          - engine: stalwart
+            files: compose.yml:compose.stalwart.yml
     env:
       RUST_MAIL_PROJECT: enterprise-mail-ci
+      RUST_NATIVE_PROJECT: enterprise-mail-ci
+      RUST_NATIVE_PORT: "24183"
+      RUST_NATIVE_WEBMAIL_PORT: "28098"
+      STALWART_DOMAIN: ci.test
+      COMPOSE_FILE: ${{ matrix.files }}
+      EXPECT_ENGINE: ${{ matrix.engine }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -23,6 +37,10 @@ jobs:
       - name: Build Rust and Vue, then start a clean PostgreSQL stack
         run: |
           docker compose config --quiet
+          LAN_IP=127.0.0.1 docker compose -f compose.yml -f compose.lan.yml config --quiet
+          MAIL_FQDN=mail.ci.test MAIL_BIND_IP=127.0.0.1 MAIL_TLS_DIR="$PWD" \
+            docker compose -f compose.yml -f compose.public.yml config --quiet
+          python3 -m compileall -q deploy
           docker compose up --build --wait --wait-timeout 240 -d
       - name: Check web interfaces, session enforcement and local delivery
         shell: python
@@ -70,12 +88,19 @@ jobs:
           ]).decode().strip()
           token = call("auth/login", {"用户名": "admin", "密码": admin})["token"]
           assert call("auth/me")["角色"] == "超级管理员"
-          assert not call("domains") and not call("email-accounts")
-          call("domains", {"域名": "ci.test", "域名类型": "主域名",
-                           "主机名": "mail.ci.test", "自动生成DNS": False})
+          assert health["mail_engine"] == os.environ["EXPECT_ENGINE"]
+          assert not call("email-accounts")
+          if health["mail_engine"] == "stalwart":
+              assert [d["域名"] for d in call("domains")] == ["ci.test"]
+          else:
+              assert not call("domains")
+              call("domains", {"域名": "ci.test", "域名类型": "主域名",
+                               "主机名": "mail.ci.test", "自动生成DNS": False})
           password = secrets.token_urlsafe(20) + "Aa7!"
           for address in ["sender@ci.test", "reader@ci.test"]:
-              call("email-accounts", {"邮箱地址": address, "邮箱密码": password})
+              mailbox = call("email-accounts", {"邮箱地址": address, "邮箱密码": password})
+              if address == "sender@ci.test":
+                  sender_id = mailbox["id"]
 
           probe = r"""
           import imaplib, smtplib, ssl, sys, time
@@ -115,7 +140,23 @@ jobs:
           subprocess.run(compose + ["exec", "-T", "mailserver", "python3", "-c", probe],
                          input=password.encode(), check=True, timeout=100)
           assert call("stats")["今日邮件总数"] == 1
-          print("PASS: Webmail, admin authentication, SMTP STARTTLS, IMAPS and attachment")
+          call("domain-rules", {"规则名称": "Limit delivery", "应用对象类型": "用户",
+                                "应用对象id": sender_id, "控制方向": "发送",
+                                "控制模式": "黑名单", "域名列表": ["ci.test"]})
+          denial = r"""
+          import smtplib, ssl, sys
+          tls = ssl.create_default_context(cafile="/var/mail-ca/cert.pem")
+          with smtplib.SMTP("mailserver", 587, timeout=20) as smtp:
+              smtp.starttls(context=tls)
+              smtp.login("sender@ci.test", sys.stdin.read().strip())
+              for dest in ["reader@ci.test", "reader+tag@ci.test", "reader@example.invalid"]:
+                  assert smtp.mail("sender@ci.test")[0] == 250
+                  assert smtp.rcpt(dest)[0] in (550, 554), dest
+                  smtp.rset()
+          """
+          subprocess.run(compose + ["exec", "-T", "mailserver", "python3", "-c", denial],
+                         input=password.encode(), check=True, timeout=60)
+          print("PASS: Webmail, admin authentication, SMTP STARTTLS, IMAPS, attachment and RCPT policy")
       - name: Report service status on failure
         if: failure()
         run: docker compose ps -a

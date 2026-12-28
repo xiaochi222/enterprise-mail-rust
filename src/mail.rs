@@ -1,7 +1,7 @@
 use super::*;
 pub async fn handle(c: &mut Conn, m: &str, r: &[&str], user: &J, q: &Params, j: &J) -> Reply {
     match (m,r){
- ("GET",["clamav","status"|"stats"])=>Ok(ok(json!({"enabled":false,"running":false,"message":"本机隔离版未启用病毒扫描"}))),
+ ("GET",["clamav","status"|"stats"])=>scan_health().await,
  ("GET",["stats"])=>Ok(ok(one(c,"SELECT COUNT(*) 今日邮件总数,COUNT(*) FILTER (WHERE 邮件方向='发送') 今日发送,COUNT(*) FILTER (WHERE 邮件方向='接收') 今日接收,(SELECT COUNT(*) FROM 待审核邮件 WHERE 审核状态='待审核') 待审核邮件数,(SELECT COUNT(*) FROM 用户对象) 用户总数,(SELECT COUNT(*) FROM 用户对象 WHERE 状态=1) 活跃用户数,(SELECT COUNT(*) FROM 敏感词库 WHERE 状态=1) 启用敏感词数,(SELECT COUNT(*) FROM 邮件审核规则 WHERE 状态=1) 启用审核规则数 FROM 邮件收发记录 WHERE 发送时间>=CURRENT_DATE AND 发送时间< CURRENT_DATE+1",vec![]).await?)),
  ("GET",["stats","daily"])=>{
    let days=integer(q,"days",7,90)?;
@@ -145,4 +145,27 @@ async fn stats(c: &mut Conn, q: &Params, kind: &str) -> Reply {
         }
         _ => Err(missing()),
     }
+}
+
+async fn scan_health() -> Reply {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if env::var("MAIL_SCAN").as_deref() != Ok("1") {
+        return Ok(ok(
+            json!({"deployment":deployment(),"enabled":false,"running":false,"message":"本部署未启用病毒扫描"}),
+        ));
+    }
+    let check = async {
+        let mut socket = tokio::net::TcpStream::connect(("clamav", 3310)).await?;
+        socket.write_all(b"zPING\0").await?;
+        let mut answer = [0; 5];
+        socket.read_exact(&mut answer).await?;
+        Ok::<bool, std::io::Error>(&answer == b"PONG\0")
+    };
+    let running = matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), check).await,
+        Ok(Ok(true))
+    );
+    Ok(ok(
+        json!({"deployment":deployment(),"enabled":true,"running":running,"message":if running {"ClamAV 在线"}else{"ClamAV 无响应，请检查服务"}}),
+    ))
 }

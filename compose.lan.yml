@@ -1,0 +1,56 @@
+# Use together with compose.yml. Bind only the selected private IPv4 address.
+x-lan: &lan
+  LAN_IP: "${LAN_IP:?Set LAN_IP to the server private IPv4 address}"
+services:
+  postgres:
+    image: enterprise-mail-postgres:2.6.0
+  api:
+    image: enterprise-mail-api:2.6.0
+    environment:
+      MAIL_OFFLINE: "1"
+    ports: !reset []
+    networks: !override [mail, web]
+  mailserver:
+    image: "${LAN_MAIL_IMAGE:-enterprise-mail-server:2.6.0}"
+  roundcube:
+    environment:
+      MAIL_HTTPS: "1"
+    ports: !reset []
+    networks: !override [mail, web]
+  lan-cert:
+    pull_policy: never
+    image: enterprise-mail-api:2.6.0
+    network_mode: none
+    entrypoint: ["/bin/sh", "/issue.sh"]
+    environment: *lan
+    volumes:
+      - ./deploy/lan/issue.sh:/issue.sh:ro
+      - lan_ca:/ca
+      - lan_cert:/tls
+    depends_on:
+      api: { condition: service_healthy }
+  gateway:
+    image: nginx:alpine
+    environment:
+      <<: *lan
+      NGINX_ENVSUBST_FILTER: "^LAN_IP$"
+    volumes:
+      - lan_cert:/tls:ro
+      - ./deploy/lan/web.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "${LAN_IP}:${RUST_MAIL_PORT:-24183}:8443"
+      - "${LAN_IP}:${RUST_WEBMAIL_PORT:-28098}:9443"
+    networks: [web, entry]
+    depends_on:
+      lan-cert: { condition: service_completed_successfully }
+      roundcube: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t && wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8443/health && wget -q --no-check-certificate -O /dev/null https://127.0.0.1:9443/"]
+      interval: 8s
+      timeout: 6s
+      retries: 15
+volumes:
+  lan_ca:
+  lan_cert:
+networks:
+  web: { internal: true }

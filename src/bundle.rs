@@ -226,10 +226,21 @@ pub fn unpack(file: File, expected: Option<&str>) -> Result<Bundle> {
             if !valid_name(name)
                 || expected.is_some_and(|s| s != name)
                 || value["format"] != FORMAT
-                || value["backup_version"] != env!("CARGO_PKG_VERSION")
+                || (value["backup_version"] != env!("CARGO_PKG_VERSION")
+                    && value["backup_version"] != "2.5.5")
                 || !value["backup_time"].is_string()
             {
                 return Err(invalid());
+            }
+            let engine = if value["backup_version"] == "2.5.5" {
+                json!("postfix-dovecot")
+            } else {
+                value["mail_engine"].clone()
+            };
+            if engine != deployment()["mail_engine"] {
+                return Err(bad(
+                    "备份所属邮件服务与当前实例不同，请在原类型的实例上恢复",
+                ));
             }
             db = bytes;
         } else {
@@ -294,7 +305,12 @@ impl PendingFiles {
 }
 fn owner(path: &FilePath, dir: bool, public: bool) -> Result<()> {
     if !public {
-        chown(path, Some(5000), Some(5000))?;
+        let uid = if std::env::var("MAIL_ENGINE").as_deref() == Ok("stalwart") {
+            2000
+        } else {
+            5000
+        };
+        chown(path, Some(uid), Some(uid))?;
     }
     fs::set_permissions(
         path,

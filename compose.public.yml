@@ -1,0 +1,66 @@
+# Explicit Internet MX. Administration and Webmail retain their loopback bindings.
+services:
+  init:
+    environment:
+      MAIL_INITIAL_SENDER: "${MAIL_INITIAL_SENDER:-}"
+  api:
+    environment:
+      MAIL_PUBLIC: "1"
+      MAIL_SCAN: "1"
+      MAIL_FQDN: "${MAIL_FQDN}"
+      MAIL_DOMAIN: "${MAIL_DOMAIN:-}"
+      MAIL_PUBLIC_IP: "${MAIL_PUBLIC_IP:-}"
+      MAIL_INITIAL_SENDER: "${MAIL_INITIAL_SENDER:-}"
+    networks: [inspect]
+  mailserver:
+    environment:
+      MAIL_PUBLIC: "1"
+      MAIL_SCAN: "1"
+      MAIL_FQDN: "${MAIL_FQDN:?Set MAIL_FQDN to the MX host}"
+      MAIL_DOMAIN: "${MAIL_DOMAIN:-}"
+      MAIL_PUBLIC_IP: "${MAIL_PUBLIC_IP:-}"
+    volumes:
+      - dkim:/etc/opendkim/keys:ro
+      - type: bind
+        source: "${MAIL_TLS_DIR:?Set MAIL_TLS_DIR to a directory with fullchain.pem and privkey.pem}"
+        target: /run/public-tls
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [inspect, mx]
+    ports: ["${MAIL_BIND_IP:?Set MAIL_BIND_IP to the server IPv4 address}:25:25"]
+    depends_on:
+      scan: {condition: service_healthy}
+  scan:
+    build: ./deploy/scan
+    image: enterprise-mail-scan:2.6.0
+    networks: [inspect, lookups]
+    depends_on:
+      clamav: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 4 http://127.0.0.1:11333/ping | grep -qi pong"]
+      interval: 8s
+      timeout: 5s
+      retries: 20
+  clamav:
+    image: clamav/clamav:stable
+    environment:
+      CLAMD_CONF_StreamMaxLength: 64M
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_STARTUP_TIMEOUT: "360"
+      FRESHCLAM_CHECKS: "12"
+    networks: [inspect, updates]
+    volumes:
+      - definitions:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 10s
+      timeout: 6s
+      start_period: 180s
+      retries: 18
+networks:
+  mx: {}
+  inspect: {internal: true}
+  lookups: {}
+  updates: {}
+volumes:
+  definitions:

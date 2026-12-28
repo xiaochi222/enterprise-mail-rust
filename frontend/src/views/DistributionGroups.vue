@@ -48,7 +48,7 @@
         <el-form-item v-if="!selected" label="成员邮箱">
           <el-input v-model="memberText" type="textarea" :rows="3" placeholder="每行一个邮箱地址" />
         </el-form-item>
-        <el-checkbox v-model="form.是否允许外部发送" :true-value="1" :false-value="0">是否允许外部发送</el-checkbox>
+        <el-checkbox v-model="form.是否允许外部发送" :true-value="1" :false-value="0">允许接收外域来信（组成员限本地邮箱）</el-checkbox>
         <el-checkbox v-model="form.需要审核" :true-value="1" :false-value="0">需要审核</el-checkbox>
       </el-form>
       <template v-else-if="selected">

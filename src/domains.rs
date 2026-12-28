@@ -42,6 +42,10 @@ async fn reads(c: &mut Conn, r: &[&str], q: &Params) -> Reply {
             let spec = dns_config(&d);
             if *what == "dns-records" {
                 Ok(ok(spec))
+            } else if std::env::var("MAIL_OFFLINE").as_deref() == Ok("1") {
+                Err(bad(
+                    "离线局域网模式不查询公网 DNS，内部邮件无需发布公网记录",
+                ))
             } else {
                 check(&spec).await
             }
@@ -154,11 +158,13 @@ async fn valid_delivery(c: &mut Conn, g: u64, expected: Option<&str>) -> Result<
     let base =
         "CONCAT(split_part(split_part(m.成员邮箱,'@',1),'+',1),'@',split_part(m.成员邮箱,'@',-1))";
     let sql=format!("SELECT m.id FROM 分发组成员 m LEFT JOIN 企业域名 d ON d.域名=split_part(m.成员邮箱,'@',-1)
-   WHERE m.分发组id=? AND (EXISTS(SELECT 1 FROM 邮件分发组 g WHERE g.组邮箱={base}) OR (d.id IS NOT NULL AND (d.是否启用<>1 OR (
+   WHERE m.分发组id=? AND (EXISTS(SELECT 1 FROM 邮件分发组 g WHERE g.组邮箱={base}) OR d.id IS NULL OR d.是否启用<>1 OR (
      NOT EXISTS(SELECT 1 FROM 邮箱账号凭证 a WHERE a.邮箱地址 IN(m.成员邮箱,{base}) AND a.是否启用=1 AND a.账号状态='正常')
-     AND NOT EXISTS(SELECT 1 FROM 邮箱别名 b WHERE b.别名邮箱 IN(m.成员邮箱,{base}) AND b.状态=1))))) LIMIT 1");
+     AND NOT EXISTS(SELECT 1 FROM mail_aliases b WHERE b.address IN(m.成员邮箱,{base}) AND b.forward_enabled=1))) LIMIT 1");
     if exists(c, &sql, vec![g.into()]).await? {
-        return Err(conflict("请检查组内是否存在嵌套分发组或不可用的本域邮箱"));
+        return Err(conflict(
+            "组内仅允许已启用的本地邮箱及可转发的别名，不支持组嵌套或外部地址",
+        ));
     }
     Ok(())
 }
@@ -501,4 +507,49 @@ async fn check(spec: &J) -> Reply {
         actual[&k] = v
     }
     Ok(ok(json!({"status":states,"actual_values":actual})))
+}
+
+// Only runs in the transaction that creates the first administrator. Restarting
+// an initialized server can never reset a password or recreate a revoked grant.
+pub async fn public_first_run(app: &App, c: &mut Conn) -> Result<()> {
+    let domain = env::var("MAIL_DOMAIN").unwrap_or_default().to_lowercase();
+    if env::var("MAIL_PUBLIC").as_deref() != Ok("1") || domain.is_empty() {
+        return Ok(());
+    }
+    let host = env::var("MAIL_FQDN").unwrap_or_default().to_lowercase();
+    let ip = env::var("MAIL_PUBLIC_IP").unwrap_or_default();
+    if !valid_domain(&domain)
+        || !valid_domain(&host)
+        || !host.ends_with(&format!(".{domain}"))
+        || ip.parse::<std::net::Ipv4Addr>().is_err()
+    {
+        return Err(bad("请检查公网邮箱域、邮件主机名和公网 IPv4"));
+    }
+    let mut spec = json!({"域名":domain, "主机名":host, "公网IP":ip});
+    let n = insert(c, "企业域名", &spec, "域名 主机名").await?;
+    let _ = regenerate(c, n, &mut spec, false).await?;
+    let addr = env::var("MAIL_INITIAL_SENDER")
+        .unwrap_or_default()
+        .to_lowercase();
+    if !addr.is_empty() {
+        if !valid_email(&addr) || !addr.ends_with(&format!("@{domain}")) {
+            return Err(bad("初始发件人必须是指定域的完整邮箱地址"));
+        }
+        let pass = auth::hash(app, &secret("first-mail")).await?;
+        let mailbox = scalar(
+            c,
+            "INSERT INTO 邮箱账号凭证(邮箱地址,邮箱密码,密码强度)
+            VALUES (?,?,'强') RETURNING id",
+            vec![addr.into(), pass.into()],
+        )
+        .await?;
+        run(
+            c,
+            "INSERT INTO 域外发送权限(权限名称,应用对象类型,应用对象id,权限类型,优先级)
+            VALUES ('首次部署指定的发件邮箱','用户',?,'允许',0)",
+            vec![mailbox.into()],
+        )
+        .await?;
+    }
+    Ok(())
 }

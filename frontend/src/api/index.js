@@ -145,6 +145,7 @@ export const attachmentRuleApi = {
 export const auditRuleApi = {
   getList: (params) => request.get('/audit-rules', { params }),
   create: (data) => request.post('/audit-rules', data),
+  update: (id, data) => request.put(`/audit-rules/${id}`, data),
   delete: (id) => request.delete(`/audit-rules/${id}`)
 }
 
@@ -164,6 +165,7 @@ export const auditLogApi = {
 // ==================== 统计数据 ====================
 export const statsApi = {
   getStats: () => request.get('/stats'),
+  getDeployment: () => request.get('/clamav/stats', { silent: true }),
   getDailyStats: (days) => request.get('/stats/daily', { params: { days } })
 }
 

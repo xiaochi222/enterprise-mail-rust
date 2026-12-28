@@ -47,6 +47,7 @@ $config['max_message_size'] = '48M';
 // UI SETTINGS
 // ----------------------------------
 $config['language'] = 'zh_CN';
+$config['use_https'] = getenv('MAIL_HTTPS') === '1';
 $config['skin'] = 'elastic';
 $config['display_product_info'] = 1;
 

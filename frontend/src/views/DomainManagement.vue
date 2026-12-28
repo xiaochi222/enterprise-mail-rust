@@ -8,6 +8,8 @@
         </div>
       </template>
 
+      <el-alert v-if="isStalwart" type="info" :closable="false" style="margin-bottom: 16px"
+          title="Stalwart 在启动时加载企业域名。新增域名后请重启 mailserver 服务。账号修改无需重启。" />
       <!-- 搜索栏 -->
       <el-form :inline="true" :model="searchForm" class="search-form">
         <el-form-item label="域名类型">
@@ -271,7 +273,7 @@ import {
 } from 'element-plus'
 import { ref, reactive, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { domainApi, errorMessage } from '../api'
+import { domainApi, errorMessage, statsApi } from '../api'
 import { dnsState } from '../utils/lists'
 
 const loading = ref(false)
@@ -532,7 +534,9 @@ const handleDelete = async (row) => {
   }
 }
 
+const isStalwart = ref(false)
 onMounted(() => {
+  statsApi.getDeployment().then(({ data }) => { isStalwart.value = data.deployment?.mail_engine === 'stalwart' }).catch(() => {})
   loadData()
 })
 </script>

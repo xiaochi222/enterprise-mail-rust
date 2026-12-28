@@ -1,0 +1,15 @@
+# Internet MX. Never offer AUTH or grant relay to these clients.
+smtp inet n - n - - smtpd
+  -o syslog_name=postfix/mx
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_tls_security_level=may
+  -o smtpd_tls_cert_file=/run/public-tls/fullchain.pem
+  -o smtpd_tls_key_file=/run/public-tls/privkey.pem
+  -o smtpd_sender_restrictions=reject_non_fqdn_sender
+  -o smtpd_relay_restrictions=reject_unauth_destination
+  -o smtpd_policy_service_policy_context=inbound
+  -o { smtpd_recipient_restrictions = reject_non_fqdn_recipient, reject_unlisted_recipient, check_policy_service unix:private/mailpolicy, permit }
+  -o content_filter=mailin:dummy
+  -o receive_override_options=no_address_mappings
+mailin unix - n n - 10 pipe
+  flags=Rq user=vmail null_sender=<> argv=/usr/bin/python3 /usr/local/bin/mail_hook.py inbound ${sender} ${recipient}

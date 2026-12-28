@@ -1,6 +1,6 @@
 <template>
   <section class="page-container">
-    <el-alert title="邮件服务器执行已启用的邮箱黑白名单规则。域名控制、域外发送、用户组隔离和强制抄送目前仅保存配置。"
+    <el-alert :title="policyHelp[kind]"
       type="info" show-icon :closable="false" style="margin-bottom: 14px" />
     <el-card>
       <el-tabs v-model="kind">
@@ -41,6 +41,11 @@
           <el-table-column prop="权限类型" label="权限类型" width="105" />
           <el-table-column prop="优先级" label="优先级" width="90" />
         </template>
+        <template v-else-if="kind === 'review'">
+          <el-table-column prop="审核人邮箱" label="审核人邮箱" min-width="160" show-overflow-tooltip />
+          <el-table-column prop="审核超时小时" label="时限（小时）" width="112" />
+          <el-table-column prop="超时处理" label="超时处理" width="105" />
+        </template>
         <template v-else-if="kind === 'cc'">
           <el-table-column prop="监管邮箱" label="抄送人邮箱" min-width="160" show-overflow-tooltip />
           <el-table-column prop="监管类型" label="监管类型" width="100" />
@@ -64,7 +69,7 @@
         style="margin-top: 16px" layout="total, prev, pager, next" @current-change="load" />
     </el-card>
 
-    <el-dialog v-model="visible" :title="(form.id ? '编辑' : '添加') + tabs[kind].title" width="620px"
+    <el-dialog v-model="visible" :title="(form.id ? '编辑' : '添加') + tabs[kind].title" width="min(620px, 94vw)"
       :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" destroy-on-close>
       <el-form label-width="120px" @submit.prevent>
         <el-form-item :label="kind === 'external' ? '权限名称' : '规则名称'" required>
@@ -120,9 +125,25 @@
           </el-form-item>
           <el-form-item label="优先级"><el-input-number v-model="form.priority" :min="0" /></el-form-item>
         </template>
+        <template v-if="kind === 'review'">
+          <el-form-item label="审核人邮箱" required>
+            <el-input v-model.trim="form.auditor" type="email" placeholder="用于标记负责人，审核操作由后台权限控制" maxlength="254" />
+          </el-form-item>
+          <el-form-item label="时限（小时）">
+            <el-input-number v-model="form.hours" :min="1" :max="8760" :precision="0" />
+          </el-form-item>
+          <el-form-item label="超时处理">
+            <el-radio-group v-model="form.expire">
+              <el-radio value="自动拒绝">自动拒绝</el-radio>
+              <el-radio value="自动放行">自动放行</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-alert v-if="form.expire === '自动放行'" type="warning" :closable="false"
+            title="仅命中允许超时放行的审核规则时自动投递。其他拦截仍需人工处理。" />
+        </template>
         <template v-if="kind === 'cc'">
           <el-form-item label="抄送人邮箱" required>
-            <el-select v-model="form.cc" multiple filterable allow-create placeholder="选择或输入邮箱地址">
+            <el-select v-model="form.cc" multiple filterable placeholder="选择已启用的本地邮箱">
               <el-option v-for="a in accounts" :key="a.id" :value="a.邮箱地址" :label="a.邮箱地址" />
             </el-select>
           </el-form-item>
@@ -146,8 +167,8 @@
             <el-radio :value="0">禁用</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-alert v-if="kind === 'mailbox' && !form.id" type="warning" :closable="false"
-          title="新建的邮箱黑白名单规则会立即启用，请核对对象、模式和控制方向。" />
+        <el-alert v-if="!form.id" type="warning" :closable="false"
+          title="新建后立即生效，请核对规则范围和对象。" />
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="visible = false">取消</el-button>
@@ -166,22 +187,31 @@ import {
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  domainRuleApi, externalPermissionApi, isolationRuleApi, ccRuleApi, mailboxRuleApi,
+  domainRuleApi, auditRuleApi, externalPermissionApi, isolationRuleApi, ccRuleApi, mailboxRuleApi,
   domainApi, userGroupApi, emailAccountApi
 } from '../api'
 import { allPages } from '../utils/lists'
 import { editRule, ruleRequests } from '../utils/rules'
 
+const policyHelp = {
+  review: '发送时先扣留邮件，后台审核后再投递。时限按提交时的规则计算。审核人邮箱用于标记负责人，不会自动发送通知。',
+  domain: '在收件时执行域名控制。白名单只允许所列域名，*.example.org 匹配子域名。多条限制同时生效。',
+  mailbox: '邮箱地址规则同时检查别名和实际邮箱。命中的邮件会扣留，解除限制后才可放行。',
+  external: '仅公网部署支持域外发送。默认禁止外发，优先级数值大者优先，同级禁止优先。',
+  isolation: '按用户组的显式成员执行隔离。单向限制源组发往目标组，双向同时阻止反向投递。',
+  cc: '每个信封收件人单独检查并抄送。只允许已启用的本地账号，抄送也受投递规则限制并记录审计日志。'
+}
 const tabs = {
   domain: { title: '域名控制规则', api: domainRuleApi },
   external: { title: '域外发送权限', api: externalPermissionApi },
   isolation: { title: '用户组隔离规则', api: isolationRuleApi },
+  review: { title: '邮件审核规则', api: auditRuleApi },
   cc: { title: '强制抄送规则', api: ccRuleApi },
   mailbox: { title: '邮箱账号黑白名单', api: mailboxRuleApi }
 }
 const groupFields = [{ label: '源用户组', key: 'sources' }, { label: '目标用户组', key: 'targets' }]
 const kind = ref('domain')
-const types = computed(() => kind.value === 'mailbox' ? ['全部邮箱', '邮箱账号', '域名'] : ['用户', '用户组', '全部用户'])
+const types = computed(() => kind.value === 'mailbox' ? ['全部邮箱', '邮箱账号', '域名'] : ['用户', '用户组', kind.value === 'review' ? '全部域外' : '全部用户'])
 const groups = ref([])
 const accounts = ref([])
 const domains = ref([])
@@ -243,6 +273,12 @@ async function submit() {
   busy.value = true
   let created = 0
   try {
+    if (form.value.state === 1) {
+      const detail = kind.value === 'cc'
+        ? `将向 ${form.value.cc.join('、')} 发送${form.value.visible ? '明抄' : '密送'}副本，请确认已取得授权。`
+        : `将立即启用 ${requests.length} 条规则。请确认应用对象和方向。`
+      await ElMessageBox.confirm(detail, '确认保存规则', { type: 'warning', confirmButtonText: '保存', cancelButtonText: '取消' })
+    }
     if (form.value.id) await api.update(form.value.id, requests[0])
     else {
       for (const data of requests) {

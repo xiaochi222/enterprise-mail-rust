@@ -14,7 +14,7 @@
         </div>
       </template>
       <el-alert :closable="false" type="info" show-icon class="note"
-        title="Rust 版备份包含业务表、Webmail 数据、邮件和审核原件，不含临时会话与缓存。仅支持本版 .tar.gz，导入后需另行确认恢复。" />
+        :title="backupInfo" />
       <el-table v-loading="loading" :data="rows" row-key="name" empty-text="暂无备份记录" stripe>
         <el-table-column prop="name" label="备份名称" min-width="225" />
         <el-table-column prop="backup_time" label="创建时间" min-width="170" />
@@ -50,7 +50,7 @@ import { onMounted, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { backupApi } from '../api/backup'
-import { errorMessage } from '../api'
+import { errorMessage, statsApi } from '../api'
 import { saveFile } from '../utils/transfer'
 import { clearSession } from '../session'
 
@@ -162,7 +162,15 @@ async function remove(row) {
   }
 }
 
-onMounted(refresh)
+const backupInfo = ref('应用备份包含业务表、Webmail 数据和审核原件。迁移时请另行备份各数据卷、证书和密钥。')
+onMounted(() => {
+  refresh()
+  statsApi.getDeployment().then(({ data }) => {
+    backupInfo.value = data.deployment?.mail_engine === 'stalwart'
+      ? '本页备份业务表、Webmail 数据和审核原件。Stalwart 信件保存在独立数据库架构中，完整迁移请备份所有数据卷。'
+      : '本页备份业务表、Webmail 数据、邮件文件和审核原件。支持 2.5.5 和 2.6.0 的 .tar.gz。请另行备份证书、密钥和凭据卷。'
+  }).catch(() => {})
+})
 onBeforeRouteLeave(to => !busy.value || to.path === '/login')
 </script>
 

@@ -1,0 +1,34 @@
+# Independent project and database. Do not override the name with an existing -p.
+name: ${RUST_NATIVE_PROJECT:-enterprise-mail-stalwart}
+x-native: &native
+  MAIL_ENGINE: stalwart
+  STALWART_DOMAIN: "${STALWART_DOMAIN:-office.test}"
+services:
+  postgres:
+    environment: *native
+  api:
+    environment: *native
+    ports: !override ["127.0.0.1:${RUST_NATIVE_PORT:-34183}:8000"]
+  mailserver:
+    build: !override
+      context: .
+      dockerfile: deploy/stalwart/Dockerfile
+    init: true
+    environment: *native
+    volumes: !override
+      - mail_secret:/run/keys:ro
+      - spool:/var/spool/mail_audit
+      - approval:/run/mail-review
+      - tls:/etc/mail-tls
+      - public_ca:/var/mail-ca
+      - native_state:/var/lib/stalwart
+    healthcheck:
+      test: ["CMD", "python3", "/opt/mail/native.py", "check"]
+      start_period: 45s
+      interval: 8s
+      retries: 20
+      timeout: 6s
+  roundcube:
+    ports: !override ["127.0.0.1:${RUST_NATIVE_WEBMAIL_PORT:-38098}:80"]
+volumes:
+  native_state:

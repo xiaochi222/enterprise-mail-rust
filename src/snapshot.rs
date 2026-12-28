@@ -176,7 +176,11 @@ pub async fn validate<'a>(c: &mut Conn, payload: &'a J, mode: Mode) -> Result<Pl
         if fields.is_empty()
             || rows.iter().any(|r| {
                 !r.as_object().is_some_and(|obj| {
-                    obj.len() == fields.len() && fields.iter().all(|k| obj.contains_key(k))
+                    let old_hold = table == "待审核邮件" && !obj.contains_key("到期动作");
+                    obj.len() + usize::from(old_hold) == fields.len()
+                        && fields
+                            .iter()
+                            .all(|k| obj.contains_key(k) || old_hold && k == "到期动作")
                 })
             })
         {
@@ -247,6 +251,10 @@ pub async fn apply(c: &mut Conn, mut plan: Plan<'_>) -> Result<J> {
                 let data=J::Array(chunk.to_vec());
                 c.execute(&sql,&[&data]).await?;
             }
+        }
+        // A restored hold must never send a second copy without an explicit review.
+        if changed.contains("待审核邮件") {
+            c.batch_execute("UPDATE 待审核邮件 SET 到期动作=NULL WHERE 到期动作 IS NOT NULL").await?;
         }
         c.batch_execute("SET CONSTRAINTS ALL IMMEDIATE").await?;
         for table in &changed {

@@ -85,7 +85,7 @@
         </el-form-item>
       </el-form>
 
-      <div class="login-footer">Rust 版 · 2.5.5</div>
+      <div class="login-footer">Rust 版 · 2.6.0</div>
     </div>
   </div>
 </template>

@@ -1,5 +1,11 @@
 <template>
   <div class="dashboard">
+    <div v-if="deployment" class="deployment" role="status">
+      <strong>{{ modeLabel }}</strong>
+      <span>{{ deployment.mail_engine === 'stalwart' ? 'Stalwart · Rust' : 'Postfix + Dovecot' }}</span>
+      <span>PostgreSQL</span>
+      <span :class="{ alert: scan.enabled && !scan.running }">{{ scan.message }}</span>
+    </div>
     <!-- 统计卡片 -->
     <el-row :gutter="20">
       <el-col :xs="24" :sm="8">
@@ -140,6 +146,9 @@ import { canAccess } from '../utils/access'
 
 const router = useRouter()
 const stats = ref({})
+const scan = ref({})
+const deployment = computed(() => scan.value.deployment)
+const modeLabel = computed(() => ({ public: '公网邮件', lan: '离线局域网', local: '本机部署' })[deployment.value?.mode])
 const canReview = computed(() => canAccess(currentUser.value, { permission: '待审核邮件' }))
 const openReview = () => { if (canReview.value) router.push('/pending-emails') }
 
@@ -162,6 +171,7 @@ async function loadDaily() {
 
 async function loadStats() {
   loadDaily()
+  statsApi.getDeployment().then(res => { scan.value = res.data }).catch(() => { scan.value = {} })
   try {
     const res = await statsApi.getStats()
     stats.value = res.data
@@ -182,6 +192,17 @@ onUnmounted(() => clearInterval(timer))
   padding: 20px;
 }
 
+.deployment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: #546478;
+}
+.deployment strong { font-weight: 600; color: #22354b; }
+.deployment .alert { color: #b42318; font-weight: 600; }
 .dashboard > .el-row { row-gap: 16px; }
 .stat-card :deep(.el-card__body) { display: flex; align-items: center; }
 .clickable { cursor: pointer; transition: box-shadow .2s; }

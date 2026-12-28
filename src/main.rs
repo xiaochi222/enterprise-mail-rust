@@ -137,9 +137,20 @@ struct App {
 async fn health(State(app): State<App>) -> Reply {
     let conn = app.pool.get().await?;
     conn.simple_query("SELECT 1").await?;
-    Ok(response(
-        json!({"status":"ok","service":"mail-admin","runtime":"rust","version":env!("CARGO_PKG_VERSION"),"database":"ok","engine":"PostgreSQL"}),
-    ))
+    let mut info = deployment();
+    info["database"] = json!("ok");
+    info["status"] = json!("ok");
+    Ok(response(info))
+}
+fn deployment() -> J {
+    json!({
+        "service":"mail-admin", "runtime":"rust", "version":env!("CARGO_PKG_VERSION"),
+        "engine":"PostgreSQL",
+        "mail_engine":env::var("MAIL_ENGINE").unwrap_or_else(|_| "postfix-dovecot".into()),
+        "mode":if env::var("MAIL_PUBLIC").as_deref() == Ok("1") {"public"}
+               else if env::var("MAIL_OFFLINE").as_deref() == Ok("1") {"lan"} else {"local"},
+        "scan":env::var("MAIL_SCAN").as_deref() == Ok("1")
+    })
 }
 
 async fn api(State(app): State<App>, Path(path): Path<String>, req: Request) -> Reply {
@@ -279,6 +290,7 @@ async fn main() {
         eprintln!("初始化失败 {}", e.1);
         std::process::exit(1)
     }
+    tokio::spawn(review::expire(app.clone()));
     let router = Router::new()
         .route("/health", get(health))
         .route(

@@ -5,6 +5,7 @@ case "$router_password" in
     ''|*[!0-9a-f]*) echo "Invalid database credential" >&2; exit 1 ;;
 esac
 install -d -m 0750 -o vmail -g vmail /var/spool/postfix/mail_hook_logs
+install -d -m 0700 -o vmail -g vmail /run/mail-review
 chown vmail:vmail /var/mail/vhosts /var/mail/audit-storage /var/spool/mail_audit
 touch /var/log/dovecot-info.log /var/log/mail.log
 chmod 0600 /var/log/dovecot-info.log /var/log/mail.log
@@ -60,4 +61,13 @@ fi
 cp /etc/postfix/master.cf.base /etc/postfix/master.cf
 postconf -MX smtp/inet
 cat /opt/mail/services.cf >> /etc/postfix/master.cf
+rm -f /run/mail-public
+if [ "${MAIL_SCAN:-0}" = 1 ]; then
+    postconf -e 'smtpd_milters = inet:scan:11332' 'milter_default_action = tempfail' \
+        'milter_protocol = 6' 'milter_content_timeout = 90s'
+fi
+if [ "${MAIL_PUBLIC:-0}" = 1 ]; then
+    /bin/sh /opt/mail/public.sh
+fi
+postfix check
 exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf

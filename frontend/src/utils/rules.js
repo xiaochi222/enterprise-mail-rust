@@ -13,7 +13,8 @@ export function editRule(kind, row = {}) {
     entries: row.邮箱账号列表 || [],
     permission: row.权限类型 || '允许', priority: row.优先级 ?? 0,
     sources: asList(row.源用户组id), targets: asList(row.目标用户组id), isolation: row.隔离方向 || '双向',
-    cc: splitAddresses(row.监管邮箱 || ''), visible: row.是否显示抄送 ?? 0
+    auditor: row.审核人邮箱 ?? '', hours: row.审核超时小时 ?? 24, expire: row.超时处理 ?? '自动拒绝',
+    cc: splitAddresses(row.监管邮箱 || ''), visible: row.是否显示抄送 ?? 1
   }
 }
 
@@ -32,7 +33,7 @@ export function ruleRequests(kind, form) {
     return pairs
   }
 
-  const ids = ['全部用户', '全部邮箱'].includes(form.type) ? [null] : form.ids
+  const ids = ['全部用户', '全部邮箱', '全部域外'].includes(form.type) ? [null] : form.ids
   if (!ids.length) throw new Error('请选择' + form.type)
   if (form.id && ids.length !== 1) throw new Error('编辑时只可选择一个对象')
   if (kind === 'cc') {
@@ -43,7 +44,11 @@ export function ruleRequests(kind, form) {
     }))
   }
   const fields = { ...common, 应用对象类型: form.type }
-  if (kind === 'external') {
+  if (kind === 'review') {
+    if (!/^[^@\s<>]+@[^@\s<>]+$/.test(form.auditor)) throw new Error('请填写审核人邮箱')
+    if (!Number.isInteger(form.hours) || form.hours < 1 || form.hours > 8760) throw new Error('请填写审核时限')
+    Object.assign(fields, { 审核人邮箱: form.auditor, 审核超时小时: form.hours, 超时处理: form.expire })
+  } else if (kind === 'external') {
     fields.权限类型 = form.permission
     fields.优先级 = form.priority ?? 0
   } else {

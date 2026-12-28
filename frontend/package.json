@@ -1,6 +1,6 @@
 {
   "name": "enterprise-mail-admin",
-  "version": "2.5.5",
+  "version": "2.6.0",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

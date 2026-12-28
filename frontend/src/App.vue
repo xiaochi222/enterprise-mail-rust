@@ -34,7 +34,7 @@
             <el-icon :size="22"><Menu /></el-icon>
           </button>
           <h1>{{ route.meta.title }}</h1>
-          <span class="version">Rust · 2.5.5</span>
+          <span class="version">Rust · 2.6.0</span>
           <el-tag size="small" class="role-tag" :type="roleType">{{ currentUser.角色 }}</el-tag>
           <el-dropdown @command="handleCommand">
             <button class="profile">

@@ -1,4 +1,4 @@
-// 与 2.5.5 版 Compose 中的数据库和 API 时区保持一致。
+// 与 2.6.0 版 Compose 中的数据库和 API 时区保持一致。
 const dateFormat = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
 })

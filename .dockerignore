@@ -12,6 +12,9 @@
 !frontend/package-lock.json
 !frontend/vite.config.js
 !deploy/
+!deploy/stalwart/
+!deploy/stalwart/Dockerfile
+!deploy/stalwart/*.py
 !deploy/mail_hook.py
 !deploy/login-log.conf
 !deploy/mail/

@@ -1,0 +1,55 @@
+name: 企业使用案例 · Deployment story
+description: 分享经过授权的真实部署经验。Publish an authorized, anonymized account of a real deployment.
+title: "[Deployment] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这是公开表单。请先获得所在单位授权，提交前删去单位名称、联系人、域名、IP、邮箱、邮件、截图、密钥和内部配置。需要保密的信息请勿提交。维护者会核对版本、使用场景和统计口径后再考虑收录，并注明来源。
+
+        This issue is public. Obtain permission first. Omit names, contacts, domains, addresses, mail, screenshots, secrets and internal configuration. The maintainer will review the version, context and measurements before citing a story.
+  - type: checkboxes
+    id: authorization
+    attributes:
+      label: 公开授权 · Permission to publish
+      options:
+        - label: 我直接参与了真实部署，并获授权将以下脱敏内容公开在 GitHub、项目官网和文档中。I participated in this deployment and have permission to publish this anonymized text on GitHub and in project documentation.
+          required: true
+        - label: 已移除个人信息与内部资料。I have removed sensitive and personal information.
+          required: true
+  - type: input
+    id: profile
+    attributes:
+      label: 行业与邮箱数量范围 · Industry and approximate mailbox count
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本、邮件服务与使用时长 · Version, mail server and time in use
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 运行方式 · Deployment
+      options:
+        - 本机 · Local
+        - 离线局域网 · Offline LAN
+        - 公网邮件交换 · Internet MX
+    validations:
+      required: true
+  - type: textarea
+    id: use
+    attributes:
+      label: 解决的实际问题 · What did your team use it for?
+      description: 说明业务场景和实际使用的功能。Describe the workflow and features your team used.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 效果与限制 · Observed results and limitations
+      description: 数字请附统计周期、基线和统计方法。Include the period, baseline and method for any figures.
+    validations:
+      required: true

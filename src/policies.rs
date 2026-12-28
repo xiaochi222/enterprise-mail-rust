@@ -159,19 +159,30 @@ async fn write(c: &mut Conn, rule: &Rule, m: &str, r: &[&str], j: &J) -> Reply {
             return Err(bad("源组和目标组必须不同"));
         }
     }
-    if table == "邮箱账号黑白名单规则" {
+    if matches!(
+        table,
+        "域名控制规则" | "域外发送权限" | "邮箱账号黑白名单规则" | "强制抄送规则" | "邮件审核规则"
+    ) {
+        let prefix = if table == "强制抄送规则" {
+            "监管对象"
+        } else {
+            "应用对象"
+        };
         let rule = one(
             c,
-            "SELECT 应用对象类型 kind,应用对象id target FROM 邮箱账号黑白名单规则 WHERE id=?",
+            &format!("SELECT *,{prefix}类型 kind,{prefix}id target FROM {table} WHERE id=?"),
             vec![n.into()],
         )
         .await?;
         let target = match text(&rule, "kind").as_str() {
-            "邮箱账号" => Some("邮箱账号凭证"),
+            "用户" | "邮箱账号" => Some("邮箱账号凭证"),
+            "用户组" => Some("用户组对象"),
             "域名" => Some("企业域名"),
             _ => None,
         };
+        let enabled = rule["状态"].as_i64() == Some(1);
         if let Some(t) = target
+            && enabled
             && !exists(
                 c,
                 &format!("SELECT id FROM {t} WHERE id=?"),
@@ -179,7 +190,50 @@ async fn write(c: &mut Conn, rule: &Rule, m: &str, r: &[&str], j: &J) -> Reply {
             )
             .await?
         {
-            return Err(bad("规则对象不存在"));
+            return Err(bad("规则对象不存在，请重新选择"));
+        }
+        if table == "强制抄送规则" && enabled {
+            for addr in text(&rule, "监管邮箱").split(',') {
+                let dest = addr.trim().to_lowercase();
+                if !valid_email(&dest)
+                    || !exists(
+                        c,
+                        "SELECT address FROM active_mailboxes WHERE address=?",
+                        vec![dest.into()],
+                    )
+                    .await?
+                {
+                    return Err(bad("强制抄送仅支持已启用的本地邮箱"));
+                }
+            }
+        }
+        if table == "邮件审核规则"
+            && enabled
+            && (!valid_email(&text(&rule, "审核人邮箱"))
+                || !matches!(rule["审核超时小时"].as_i64(), Some(1..=8760)))
+        {
+            return Err(bad("请填写审核人邮箱和 1 至 8760 的审核超时小时数"));
+        }
+    }
+    if table == "附件规则" {
+        let row = one(
+            c,
+            "SELECT 规则类型,规则条件 FROM 附件规则 WHERE id=?",
+            vec![n.into()],
+        )
+        .await?;
+        let condition = text(&row, "规则条件");
+        let valid = match text(&row, "规则类型").as_str() {
+            "附件数量" | "文件大小" => condition.trim().parse::<u32>().is_ok_and(|v| v > 0),
+            "文件类型" => condition.split(',').all(|e| {
+                let ext = e.trim().trim_start_matches('.');
+                !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            }),
+            "内容检测" => !condition.trim().is_empty(),
+            _ => false,
+        };
+        if !valid {
+            return Err(bad("请填写扩展名列表、正整数阈值或文本附件关键词"));
         }
     }
     if matches!(table, "域名控制规则" | "邮箱账号黑白名单规则") {
@@ -213,7 +267,7 @@ async fn write(c: &mut Conn, rule: &Rule, m: &str, r: &[&str], j: &J) -> Reply {
                     continue;
                 }
                 if domains {
-                    if !valid_domain(name.trim_start_matches("*.")) {
+                    if !valid_domain(name.strip_prefix("*.").unwrap_or(&name)) {
                         return Err(bad("域名格式有误"));
                     }
                     run(

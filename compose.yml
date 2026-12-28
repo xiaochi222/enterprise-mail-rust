@@ -56,6 +56,7 @@ services:
       - maildir:/app/mail-storage
       - audit:/app/audit-storage
       - spool:/var/spool/mail_audit
+      - approval:/run/mail-review
       - dkim:/etc/opendkim/keys
       - backups:/backups
     healthcheck:
@@ -72,19 +73,20 @@ services:
     environment:
       <<: *database
     depends_on:
-      postgres: { condition: service_healthy }
+      api: { condition: service_healthy }
     volumes:
       - mail_secret:/run/keys:ro
       - maildir:/var/mail/vhosts
       - audit:/var/mail/audit-storage
       - spool:/var/spool/mail_audit
+      - approval:/run/mail-review
       - postfix:/var/spool/postfix
       - tls:/etc/mail-tls
       - public_ca:/var/mail-ca
     networks: [mail]
     healthcheck:
       <<: *health
-      test: ["CMD-SHELL", "kill -0 $$(cat /var/spool/postfix/pid/master.pid) && doveadm service status imap-login && pgrep -x mail-activity >/dev/null"]
+      test: ["CMD-SHELL", "kill -0 $$(cat /var/spool/postfix/pid/master.pid) && doveadm service status imap-login && pgrep -x mail-activity >/dev/null && test -S /run/mail-review/delivery.sock"]
 
   roundcube:
     image: roundcube/roundcubemail:1.6.x-apache
@@ -123,6 +125,7 @@ volumes:
   maildir:
   audit:
   spool:
+  approval:
   postfix:
   dkim:
   tls:

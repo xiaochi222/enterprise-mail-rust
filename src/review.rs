@@ -5,7 +5,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     fs,
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
+    net::UnixStream,
     time::{Duration, timeout},
 };
 
@@ -184,85 +184,48 @@ fn recipients(s: &str) -> Result<Vec<String>> {
     }
     Ok(out)
 }
-fn smtp_body(raw: &[u8]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(raw.len() + 128);
-    for line in raw.split_inclusive(|b| *b == b'\n') {
-        let line = line.strip_suffix(b"\n").unwrap_or(line);
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if line.starts_with(b".") {
-            data.push(b'.')
-        }
-        data.extend_from_slice(line);
-        data.extend_from_slice(b"\r\n");
-    }
-    data.extend_from_slice(b".\r\n");
-    data
-}
-type Channel = BufReader<TcpStream>;
-async fn reply(socket: &mut Channel) -> std::io::Result<u16> {
-    let mut line = String::new();
-    for _ in 0..100 {
-        line.clear();
-        if socket.read_line(&mut line).await? == 0 || line.len() > 2048 {
-            return Err(std::io::Error::other("invalid SMTP reply"));
-        }
-        if line.as_bytes().get(3) != Some(&b'-') {
-            return line
-                .get(..3)
-                .and_then(|v| v.parse().ok())
-                .ok_or_else(|| std::io::Error::other("invalid SMTP code"));
-        }
-    }
-    Err(std::io::Error::other("invalid SMTP response"))
-}
-async fn command(socket: &mut Channel, cmd: &str, expected: u16) -> std::io::Result<()> {
-    socket.get_mut().write_all(cmd.as_bytes()).await?;
-    let code = reply(socket).await?;
-    if code == expected || expected == 250 && code == 251 {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!("SMTP reply {code}")))
-    }
-}
-async fn send(sender: &str, to: &[String], raw: &[u8]) -> Result<()> {
+// Only an already reserved approval can enter the mail filter on this socket.
+// The mail service rechecks the envelope, group members and current permissions.
+async fn send(log: u64, raw: &[u8]) -> Result<()> {
     let failed = || {
         Error(
             StatusCode::BAD_GATEWAY,
-            "邮件服务器未接受投递，可重试".into(),
+            "邮件服务未接受投递，请稍后重试".into(),
         )
     };
-    let mut socket = timeout(Duration::from_secs(20), async {
-        let mut s = BufReader::new(TcpStream::connect(("mailserver", 10026)).await?);
-        command(&mut s, "", 220).await?;
-        command(&mut s, "EHLO mail-admin.local\r\n", 250).await?;
-        command(&mut s, &format!("MAIL FROM:<{sender}>\r\n"), 250).await?;
-        for dest in to {
-            command(&mut s, &format!("RCPT TO:<{dest}>\r\n"), 250).await?
-        }
-        command(&mut s, "DATA\r\n", 354).await?;
-        Ok::<_, std::io::Error>(s)
-    })
+    let mut socket = timeout(
+        Duration::from_secs(5),
+        UnixStream::connect("/run/mail-review/delivery.sock"),
+    )
     .await
     .map_err(|_| failed())?
     .map_err(|_| failed())?;
-    // DATA 之后连接中断时，服务器有可能已接收。保留投递中标记，避免重试导致重复邮件。
-    let result = timeout(Duration::from_secs(30), async {
-        socket.get_mut().write_all(&smtp_body(raw)).await?;
-        reply(&mut socket).await
+    let mut answer = String::new();
+    let result = timeout(Duration::from_secs(75), async {
+        socket
+            .write_all(format!("[{log},{}]\n", raw.len()).as_bytes())
+            .await?;
+        socket.write_all(raw).await?;
+        BufReader::new(socket).read_line(&mut answer).await
     })
     .await;
-    match result {
-        Ok(Ok(200..=299)) => {
-            let _ = socket.get_mut().write_all(b"QUIT\r\n").await;
-            Ok(())
+    if matches!(result, Ok(Ok(_))) && answer.ends_with('\n') {
+        match answer.trim_end() {
+            "OK" => return Ok(()),
+            "ERROR" => return Err(failed()),
+            why if why.starts_with("DENIED ") => {
+                return Err(Error(StatusCode::BAD_GATEWAY, why[7..].into()));
+            }
+            _ => {}
         }
-        Ok(Ok(400..=599)) => Err(failed()),
-        _ => Err(Error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "未收到队列确认，请核对邮件队列后再处理".into(),
-        )),
     }
+    // Missing final acknowledgement: keep the reservation to prevent duplicates.
+    Err(Error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "未收到队列确认，请先核对邮件队列和投递日志".into(),
+    ))
 }
+
 pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
     let action = required(j, "操作")?;
     if !matches!(action, "放行" | "拒绝") {
@@ -285,9 +248,9 @@ pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
    let pending=if release&&!warning{
       let (raw,file)=original(c,record,&text(&row,"邮件原文路径"),true).await?;
       let from=text(&row,"发件人");
-      let from=if from.is_empty()||from=="<>"{String::new()}else{recipients(&from)?.remove(0)};
-      let to=recipients(required(&row,"收件人")?)?;
-      Some((from,to,raw,file))
+      if !from.is_empty() && from!="<>" { recipients(&from)?; }
+      recipients(required(&row,"收件人")?)?;
+      Some((raw,file))
    }else{None};
    let (kind,status)=if pending.is_some(){("放行投递中","等待确认")}else if release{("邮件审核放行",action)}else{("邮件审核拒绝",action)};
    let log=scalar(c,"INSERT INTO 邮件审计日志 (邮件id,操作类型,操作人,发件人,收件人,主题,触发规则,处理结果,详细信息,风险级别) VALUES (?,?,?,?,?,?,LEFT(?,255),?,?,?) RETURNING id",vec![record.to_string().into(),kind.into(),operator.into(),val(&row["发件人"]),val(&row["收件人"]),val(&row["主题"]),val(&row["触发规则"]),status.into(),note.as_str().into(),val(&row["风险级别"])]).await?;
@@ -297,9 +260,9 @@ pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
         Ok(data) => data,
         Err(e) => return finish(c, Err(e)).await,
     };
-    if let Some((from, to, raw, _)) = pending.as_ref() {
+    if let Some((raw, _)) = pending.as_ref() {
         c.batch_execute("COMMIT").await?;
-        if let Err(e) = send(from, to, raw).await {
+        if let Err(e) = send(log, raw).await {
             if e.0 == StatusCode::BAD_GATEWAY {
                 run(
                     c,
@@ -313,7 +276,7 @@ pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
         begin(c).await?;
     }
     let result=async{
-    if let Some((_,_,raw,_))=&pending{
+    if let Some((raw,_))=&pending{
        run(c,"UPDATE 邮件审计日志 SET 操作类型='邮件审核放行',处理结果='放行' WHERE id=?",vec![log.into()]).await?;
        run(c,"UPDATE 邮件收发记录 SET 邮件原始内容=?,邮件大小=? WHERE id=?",vec![archive(raw).into(),raw.len().into(),record.into()]).await?;
     }
@@ -325,8 +288,53 @@ pub async fn decide(c: &mut Conn, n: u64, user: &J, j: &J) -> Reply {
     Ok(())
  }.await;
     finish(c, result).await?;
-    if let Some((_, _, _, Some(file))) = pending {
+    if let Some((_, Some(file))) = pending {
         let _ = fs::remove_file(file).await;
     }
     Ok(msg(&format!("{action}成功"), J::Null))
+}
+
+// Reuse the same reservation, authorization recheck and queue acknowledgement
+// as a manual decision. Old holds and independent content holds stay manual.
+pub async fn expire(app: App) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let Ok(_guard) = app.transfer.try_read() else {
+            continue;
+        };
+        let Ok(mut c) = app.pool.get().await else {
+            continue;
+        };
+        let due = rows(
+            &mut c,
+            "SELECT id,到期动作 FROM 待审核邮件 p WHERE 审核状态='待审核'
+            AND 到期动作 IS NOT NULL AND 超时时间<=NOW()
+            AND NOT EXISTS (SELECT 1 FROM 邮件审计日志 l WHERE l.邮件id=p.邮件id
+                            AND l.操作类型='放行投递中')
+            ORDER BY 超时时间,id LIMIT 50",
+            vec![],
+        )
+        .await;
+        let Ok(due) = due else { continue };
+        for row in due {
+            let Some(n) = row["id"].as_u64() else {
+                continue;
+            };
+            let release = row["到期动作"] == "自动放行";
+            let actor = json!({"用户名":"系统定时审核"});
+            let request = json!({"操作": if release {"放行"} else {"拒绝"}, "审核意见":"已达规则设定的审核时限"});
+            if let Err(e) = decide(&mut c, n, &actor, &request).await {
+                eprintln!("定时审核 {n} 未完成 {}", e.0);
+                // A failed timed release requires manual review, never blind retries.
+                if release {
+                    let _ = run(
+                        &mut c,
+                        "UPDATE 待审核邮件 SET 到期动作=NULL WHERE id=? AND 审核状态='待审核'",
+                        vec![n.into()],
+                    )
+                    .await;
+                }
+            }
+        }
+    }
 }

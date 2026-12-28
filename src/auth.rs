@@ -189,14 +189,84 @@ pub async fn verify(app: &App, pass: &str, encoded: &str) -> Result<bool> {
 }
 pub async fn bootstrap(app: &App) -> Result<()> {
     let mut c = app.pool.get().await?;
+    if env::var("MAIL_ENGINE").as_deref() == Ok("stalwart") {
+        if !exists(
+            &mut c,
+            "SELECT 1 FROM pg_namespace WHERE nspname='mailstore'",
+            vec![],
+        )
+        .await?
+        {
+            return Err(conflict(
+                "请使用 Stalwart 独立项目及数据库卷，禁止覆盖原邮件服务",
+            ));
+        }
+        let domain = env::var("STALWART_DOMAIN")
+            .unwrap_or_default()
+            .to_lowercase();
+        if !valid_domain(&domain) {
+            return Err(bad("请提供有效的 STALWART_DOMAIN"));
+        }
+        if env::var("MAIL_PUBLIC").as_deref() != Ok("1") {
+            run(
+                &mut c,
+                "INSERT INTO 企业域名(域名,主机名) VALUES(?,?) ON CONFLICT(域名) DO NOTHING",
+                vec![domain.clone().into(), format!("mail.{domain}").into()],
+            )
+            .await?;
+        } else if env::var("MAIL_DOMAIN").unwrap_or_default().to_lowercase() != domain {
+            return Err(conflict("Stalwart 主域与公网域名不一致"));
+        }
+    } else if exists(
+        &mut c,
+        "SELECT 1 FROM pg_namespace WHERE nspname='mailstore'",
+        vec![],
+    )
+    .await?
+    {
+        return Err(conflict("该数据卷属于 Stalwart，请使用对应的部署配置"));
+    }
+    if env::var("MAIL_PUBLIC").as_deref() == Ok("1") {
+        // The signing service sees a read-only mount. Keep the keys private
+        // while allowing the mail service UID to use pre-upgrade keys.
+        use std::os::unix::fs::{PermissionsExt, chown};
+        let root = std::path::Path::new("/etc/opendkim/keys");
+        let uid = if env::var("MAIL_ENGINE").as_deref() == Ok("stalwart") {
+            2000
+        } else {
+            5000
+        };
+        chown(root, Some(uid), Some(uid))?;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() || !valid_domain(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            chown(entry.path(), Some(uid), Some(uid))?;
+            let key = entry.path().join("default.private");
+            if std::fs::symlink_metadata(&key).is_ok_and(|m| m.is_file()) {
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+                chown(key, Some(uid), Some(uid))?;
+            }
+        }
+    }
+    c.batch_execute(include_str!("../deploy/postgres/delivery.sql"))
+        .await?;
     if !exists(&mut c, "SELECT id FROM 管理员 LIMIT 1", vec![]).await? {
         let encoded = hash(app, &secret("admin")).await?;
-        run(
-            &mut c,
-            "INSERT INTO 管理员(用户名,密码,角色,状态) VALUES ('admin',?,'超级管理员',1)",
-            vec![encoded.into()],
-        )
-        .await?;
+        begin(&mut c).await?;
+        let created = async {
+            run(
+                &mut c,
+                "INSERT INTO 管理员(用户名,密码,角色,状态) VALUES ('admin',?,'超级管理员',1)",
+                vec![encoded.into()],
+            )
+            .await?;
+            domains::public_first_run(app, &mut c).await
+        }
+        .await;
+        finish(&mut c, created).await?;
     }
     Ok(())
 }

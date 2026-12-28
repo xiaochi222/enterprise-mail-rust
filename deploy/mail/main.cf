@@ -16,7 +16,7 @@ mailbox_size_limit = 0
 default_transport = error:external delivery disabled
 relay_transport = error:external relay disabled
 smtpd_relay_restrictions = reject_unauth_destination
-smtpd_recipient_restrictions = reject_unlisted_recipient, permit_sasl_authenticated, reject
+smtpd_recipient_restrictions = reject_unlisted_recipient, check_policy_service unix:private/mailpolicy, permit_sasl_authenticated, reject
 smtpd_sender_login_maps = proxy:pgsql:/etc/postfix/owners.cf
 smtpd_sender_restrictions = reject_sender_login_mismatch
 smtpd_sasl_type = dovecot
@@ -31,3 +31,7 @@ virtual_mailbox_maps = proxy:pgsql:/etc/postfix/mailboxes.cf
 virtual_alias_maps = proxy:pgsql:/etc/postfix/aliases.cf, proxy:pgsql:/etc/postfix/groups.cf
 virtual_transport = lmtp:unix:private/dovecot-lmtp
 mailhook_destination_recipient_limit = 1
+
+smtpd_policy_service_default_action = 451 4.3.0 Delivery policy unavailable
+smtpd_policy_service_timeout = 20s
+smtpd_policy_service_try_limit = 1

@@ -30,7 +30,17 @@ async fn create(app: &App, tx: &Sender) -> Result<J> {
     );
     data["name"] = json!(name);
     data["format"] = json!(bundle::FORMAT);
-    progress(tx, 45, "正在归档邮箱邮件和待审核原件");
+    data["mail_engine"] = deployment()["mail_engine"].clone();
+    let native = data["mail_engine"] == "stalwart";
+    progress(
+        tx,
+        45,
+        if native {
+            "正在归档审核原件，Stalwart 邮件存储需单独备份"
+        } else {
+            "正在归档邮箱邮件和待审核原件"
+        },
+    );
     let meta = tokio::task::spawn_blocking(move || bundle::create(data))
         .await
         .map_err(problem)??;

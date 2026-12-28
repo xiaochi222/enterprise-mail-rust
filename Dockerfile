@@ -8,6 +8,7 @@ FROM rust:1.90-slim-bookworm AS rust-build
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
+COPY deploy/postgres/delivery.sql deploy/postgres/delivery.sql
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     cargo build --release --locked && \
@@ -29,7 +30,7 @@ FROM runtime AS mail-deps
 RUN apt-get -o Acquire::Retries=3 update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     postfix postfix-pgsql dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-pgsql \
-    python3 python3-psycopg2 supervisor procps && \
+    python3 python3-psycopg2 python3-dkim python3-dnspython supervisor procps && \
     rm -rf /var/lib/apt/lists/* && groupadd -g 5000 vmail && \
     useradd -u 5000 -g vmail -d /var/mail/vhosts -s /usr/sbin/nologin vmail
 
