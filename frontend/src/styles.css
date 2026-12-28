@@ -37,7 +37,7 @@ button { font: inherit; }
 .page .el-card__header { color: #24344b; font-weight: 600; font-size: 16px; }
 .card-header { justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .el-dialog { max-width: calc(100vw - 32px); overflow-wrap: anywhere; border-radius: 12px; }
-.el-message-box { max-width: calc(100vw - 32px); }
+.el-message-box { max-width: min(440px, calc(100vw - 32px)); overflow-wrap: anywhere; }
 .el-table { --el-table-header-bg-color: #f6f8fb; --el-table-header-text-color: #45546a; }
 .el-table .cell { word-break: normal; overflow-wrap: anywhere; }
 .el-tag { max-width: 100%; }

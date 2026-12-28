@@ -32,7 +32,7 @@ services:
       scan: {condition: service_healthy}
   scan:
     build: ./deploy/scan
-    image: enterprise-mail-scan:2.6.0
+    image: enterprise-mail-scan:2.6.1
     networks: [inspect, lookups]
     depends_on:
       clamav: {condition: service_healthy}

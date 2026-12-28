@@ -3,15 +3,15 @@ x-lan: &lan
   LAN_IP: "${LAN_IP:?Set LAN_IP to the server private IPv4 address}"
 services:
   postgres:
-    image: enterprise-mail-postgres:2.6.0
+    image: enterprise-mail-postgres:2.6.1
   api:
-    image: enterprise-mail-api:2.6.0
+    image: enterprise-mail-api:2.6.1
     environment:
       MAIL_OFFLINE: "1"
     ports: !reset []
     networks: !override [mail, web]
   mailserver:
-    image: "${LAN_MAIL_IMAGE:-enterprise-mail-server:2.6.0}"
+    image: "${LAN_MAIL_IMAGE:-enterprise-mail-server:2.6.1}"
   roundcube:
     environment:
       MAIL_HTTPS: "1"
@@ -19,7 +19,7 @@ services:
     networks: !override [mail, web]
   lan-cert:
     pull_policy: never
-    image: enterprise-mail-api:2.6.0
+    image: enterprise-mail-api:2.6.1
     network_mode: none
     entrypoint: ["/bin/sh", "/issue.sh"]
     environment: *lan

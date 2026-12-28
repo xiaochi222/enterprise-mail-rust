@@ -85,12 +85,13 @@
         </el-form-item>
       </el-form>
 
-      <div class="login-footer">Rust 版 · 2.6.0</div>
+      <div class="login-footer">Rust 版 · {{ releaseVersion }}</div>
     </div>
   </div>
 </template>
 
 <script setup>
+import { version as releaseVersion } from '../../package.json'
 import {
   ElAlert, ElForm, ElFormItem, ElInput
 } from 'element-plus'

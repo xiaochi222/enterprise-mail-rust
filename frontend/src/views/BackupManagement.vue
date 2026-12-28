@@ -168,7 +168,7 @@ onMounted(() => {
   statsApi.getDeployment().then(({ data }) => {
     backupInfo.value = data.deployment?.mail_engine === 'stalwart'
       ? '本页备份业务表、Webmail 数据和审核原件。Stalwart 信件保存在独立数据库架构中，完整迁移请备份所有数据卷。'
-      : '本页备份业务表、Webmail 数据、邮件文件和审核原件。支持 2.5.5 和 2.6.0 的 .tar.gz。请另行备份证书、密钥和凭据卷。'
+      : '本页备份业务表、Webmail 数据、邮件文件和审核原件。支持 2.5.5 和 2.6 系列的 .tar.gz。请另行备份证书、密钥和凭据卷。'
   }).catch(() => {})
 })
 onBeforeRouteLeave(to => !busy.value || to.path === '/login')

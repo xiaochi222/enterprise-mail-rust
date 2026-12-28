@@ -147,25 +147,52 @@ async fn stats(c: &mut Conn, q: &Params, kind: &str) -> Reply {
     }
 }
 
+fn rspamd_pong(response: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(response) else {
+        return false;
+    };
+    let Some((header, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let mut status = header.lines().next().unwrap_or("").split_ascii_whitespace();
+    matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1"))
+        && status.next() == Some("200")
+        && body.trim().eq_ignore_ascii_case("pong")
+}
+
 async fn scan_health() -> Reply {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::{Duration, timeout};
     if env::var("MAIL_SCAN").as_deref() != Ok("1") {
-        return Ok(ok(
-            json!({"deployment":deployment(),"enabled":false,"running":false,"message":"本部署未启用病毒扫描"}),
-        ));
+        return Ok(ok(json!({
+            "deployment": deployment(), "enabled": false, "running": false,
+            "rspamd_running": null, "ready": false, "message": "本部署未启用垃圾邮件和病毒扫描"
+        })));
     }
-    let check = async {
+    let clamav = async {
         let mut socket = tokio::net::TcpStream::connect(("clamav", 3310)).await?;
         socket.write_all(b"zPING\0").await?;
         let mut answer = [0; 5];
         socket.read_exact(&mut answer).await?;
         Ok::<bool, std::io::Error>(&answer == b"PONG\0")
     };
-    let running = matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), check).await,
-        Ok(Ok(true))
-    );
-    Ok(ok(
-        json!({"deployment":deployment(),"enabled":true,"running":running,"message":if running {"ClamAV 在线"}else{"ClamAV 无响应，请检查服务"}}),
-    ))
+    let rspamd = async {
+        let mut socket = tokio::net::TcpStream::connect(("scan", 11333)).await?;
+        socket
+            .write_all(b"GET /ping HTTP/1.0\r\nHost: scan\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut response = Vec::new();
+        socket.take(4096).read_to_end(&mut response).await?;
+        Ok::<bool, std::io::Error>(response.len() < 4096 && rspamd_pong(&response))
+    };
+    // Keep the original ClamAV field and check both services within one deadline.
+    let limit = Duration::from_secs(3);
+    let (virus, spam) = tokio::join!(timeout(limit, clamav), timeout(limit, rspamd));
+    let running = matches!(virus, Ok(Ok(true)));
+    let rspamd_running = matches!(spam, Ok(Ok(true)));
+    Ok(ok(json!({
+        "deployment": deployment(), "enabled": true, "running": running,
+        "rspamd_running": rspamd_running, "ready": running && rspamd_running,
+        "message": if running { "ClamAV 在线" } else { "ClamAV 无响应，请检查服务" }
+    })))
 }

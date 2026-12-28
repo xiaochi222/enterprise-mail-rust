@@ -89,6 +89,12 @@ jobs:
           token = call("auth/login", {"用户名": "admin", "密码": admin})["token"]
           assert call("auth/me")["角色"] == "超级管理员"
           assert health["mail_engine"] == os.environ["EXPECT_ENGINE"]
+          with open("frontend/package.json", encoding="utf-8") as package:
+              assert health["version"] == json.load(package)["version"]
+          scan = call("clamav/stats")
+          assert scan["enabled"] is False and scan["ready"] is False
+          assert scan["running"] is False and scan["rspamd_running"] is None
+          assert scan["deployment"]["mode"] == "local"
           assert not call("email-accounts")
           if health["mail_engine"] == "stalwart":
               assert [d["域名"] for d in call("domains")] == ["ci.test"]

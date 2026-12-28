@@ -4,7 +4,17 @@
       <strong>{{ modeLabel }}</strong>
       <span>{{ deployment.mail_engine === 'stalwart' ? 'Stalwart · Rust' : 'Postfix + Dovecot' }}</span>
       <span>PostgreSQL</span>
-      <span :class="{ alert: scan.enabled && !scan.running }">{{ scan.message }}</span>
+      <template v-if="scan.enabled">
+        <span :class="{ alert: !scan.running }">{{ scan.running ? 'ClamAV 在线' : 'ClamAV 无响应' }}</span>
+        <span :class="{ alert: !scan.rspamd_running }">
+          {{ scan.rspamd_running == null ? 'Rspamd 状态未知' : scan.rspamd_running ? 'Rspamd 在线' : 'Rspamd 无响应' }}
+        </span>
+        <span v-if="scan.ready === false" class="alert">收信可能延迟，请检查扫描服务</span>
+      </template>
+      <span v-else>{{ scan.message }}</span>
+    </div>
+    <div v-else-if="scanError" class="deployment" role="status">
+      <span class="alert">暂时无法读取部署和扫描状态，请刷新页面重试</span>
     </div>
     <!-- 统计卡片 -->
     <el-row :gutter="20">
@@ -147,6 +157,7 @@ import { canAccess } from '../utils/access'
 const router = useRouter()
 const stats = ref({})
 const scan = ref({})
+const scanError = ref(false)
 const deployment = computed(() => scan.value.deployment)
 const modeLabel = computed(() => ({ public: '公网邮件', lan: '离线局域网', local: '本机部署' })[deployment.value?.mode])
 const canReview = computed(() => canAccess(currentUser.value, { permission: '待审核邮件' }))
@@ -171,7 +182,13 @@ async function loadDaily() {
 
 async function loadStats() {
   loadDaily()
-  statsApi.getDeployment().then(res => { scan.value = res.data }).catch(() => { scan.value = {} })
+  statsApi.getDeployment().then(({ data }) => {
+    scan.value = data ?? {}
+    scanError.value = !data?.deployment
+  }).catch(() => {
+    scan.value = {}
+    scanError.value = true
+  })
   try {
     const res = await statsApi.getStats()
     stats.value = res.data

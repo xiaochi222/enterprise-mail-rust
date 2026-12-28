@@ -2,7 +2,7 @@
 
 [项目官网](https://xiaochi222.github.io/enterprise-mail-rust/) · [原版后台演示](https://xiaochi222.github.io/enterprise-mail-rust/demo/) · [部署教程](https://xiaochi222.github.io/enterprise-mail-rust/deploy/) · [项目说明与源码](https://xiaochi222.github.io/enterprise-mail-rust/readme/) · [使用说明纯文本](https://xiaochi222.github.io/enterprise-mail-rust/llms-full.txt) · [压力测试](https://xiaochi222.github.io/enterprise-mail-rust/benchmark/) · [English site](https://xiaochi222.github.io/enterprise-mail-rust/en/)
 
-**作者 / Author**　谢嘉鑫 · `enterprise-mail-rust` · [v2.6.0](https://github.com/xiaochi222/enterprise-mail-rust/releases) · [MIT](LICENSE) · [English](#english) · [运行截图](#screenshots) · [赞助与联系](#support)
+**作者 / Author**　谢嘉鑫 · `enterprise-mail-rust` · [v2.6.1](https://github.com/xiaochi222/enterprise-mail-rust/releases) · [MIT](LICENSE) · [English](#english) · [运行截图](#screenshots) · [赞助与联系](#support)
 
 **Enterprise Mail Rust** 是谢嘉鑫开发的自托管企业邮箱系统。采用 MIT 许可，可免费商用，支持 Docker Compose 一键部署。企业可以在断网的局域网里独立收发邮件，也可以用自有域名搭建公网邮件服务器。管理员在一个后台开通邮箱、配置分发组、审核邮件和备份数据，团队成员用浏览器收发邮件。管理服务使用 Rust 和 Axum，前端使用 Vue 3 和 Element Plus，数据存储在 PostgreSQL 16。
 
@@ -87,7 +87,7 @@ python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postm
 
 - **收件人检查**。两套引擎都按 SMTP 信封检查域名控制、用户组隔离和域外发送权限，解析别名以及分发组成员。仅本地活动邮箱可作为强制抄送或密送目标。域外授权优先级数值大者优先，同级禁止优先。
 - **审核与放行**。邮箱黑白名单、敏感词、附件、分发组和邮件审核规则决定是否暂存。放行时复核权限。规则可设置到期处理，命中额外内容拦截的邮件不会因为审核超时自动放行。
-- **公网防护**。外发在审核和抄送处理后进行 DKIM 签名。收信使用 Rspamd 做 SPF、DKIM、DMARC 和垃圾邮件检查，ClamAV 扫描病毒。DMARC 拒绝策略会退回 SMTP 拒绝响应，隔离标记进入后台待审核。扫描不可用时暂缓投递。局域网模式无需公网 DNS 和在线病毒库。
+- **公网防护**。外发在审核和抄送处理后进行 DKIM 签名。收信使用 Rspamd 做 SPF、DKIM、DMARC 和垃圾邮件检查，ClamAV 扫描病毒。DMARC 拒绝策略会退回 SMTP 拒绝响应，隔离标记进入后台待审核。仪表盘分别显示 Rspamd 与 ClamAV 的在线状态。扫描不可用时暂缓投递。局域网模式无需公网 DNS 和在线病毒库。
 - **验收依据**。[双引擎持续集成](https://github.com/xiaochi222/enterprise-mail-rust/actions/workflows/verify.yml) · [版本与验证记录](https://xiaochi222.github.io/enterprise-mail-rust/changelog/) · [600 封内网投递实测](https://xiaochi222.github.io/enterprise-mail-rust/benchmark/)。跨域测试使用隔离的 DNS、SMTP 对端和测试证书。欢迎[提交获授权的匿名企业案例](https://github.com/xiaochi222/enterprise-mail-rust/issues/new?template=deployment.yml)。
 
 **数据保留**　使用 `docker compose stop` 停止服务，保留凭据和数据卷。升级前暂停写入并备份整个项目。后台导出的归档包含管理数据、Webmail 数据、审核原件和 Postfix 方案的 Maildir。Stalwart 的邮件存储在独立 PostgreSQL 架构中，需要另行备份。两种模式都需单独保管密钥和运行配置。导入后需再次确认恢复，恢复会替换数据库记录并合并归档邮件。[备份与升级](deploy/INTERNET.md#backup)
@@ -135,7 +135,7 @@ Use Docker Compose 2.24.4 or newer. The default project keeps web interfaces on 
 
 Stalwart provides SMTP, IMAP and POP3 in Rust. It uses the same Vue console, Python policy integration and Roundcube. Its local defaults are `office.test` and ports `34183` and `38098`. Use the same two `-f` arguments to retrieve the initial admin password or to restart the mail server after adding domains. Pass `--engine stalwart` to both Internet deployment commands to use Stalwart as the public MX.
 
-Both engines enforce domain controls, explicit outbound permissions, group isolation, mandatory local Cc/Bcc and review rules. Public mode enables per-domain DKIM signing, inbound SPF/DKIM/DMARC checks, Rspamd filtering and ClamAV. Delivery checks used an isolated SMTP peer and DNS zone. Test your real TCP/25 path and external mailbox separately.
+Both engines enforce domain controls, explicit outbound permissions, group isolation, mandatory local Cc/Bcc and review rules. Public mode enables per-domain DKIM signing, inbound SPF/DKIM/DMARC checks, Rspamd filtering and ClamAV. The dashboard checks the two scanning services independently every minute. Delivery checks used an isolated SMTP peer and DNS zone. Test your real TCP/25 path and external mailbox separately.
 
 Stop writes and [back up all volumes](deploy/INTERNET.md#backup) before upgrading. The console archive excludes keys, credentials and the Stalwart mail store. Keep the original project intact when trying another engine. Third-party services have their own licenses. You can [submit an authorized deployment story](https://github.com/xiaochi222/enterprise-mail-rust/issues/new?template=deployment.yml).
 

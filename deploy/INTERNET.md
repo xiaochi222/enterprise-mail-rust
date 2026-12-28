@@ -57,7 +57,7 @@ python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postm
 
 1. 用管理后台检查域名、账号和「域外发送权限」。未授权账号不能外发，优先级数值越高越优先，同级禁止优先。分发组需要单独允许接收外部来信。强制抄送和密送仅允许有效本地邮箱，使用前应取得组织授权。
 2. 从你控制的外部邮箱向本域测试邮箱发信，确认收件、附件、审计记录和审核队列。再从已授权邮箱回复，检查外部收件方的原始邮件头、SPF、DKIM 和 DMARC 结果，核对回信和退信。分别测试双向 TCP 25。DNS 检查不能替代外部邮箱验收。
-3. 入站通过 Rspamd 和 ClamAV 检查。拒绝策略或病毒命中可在 SMTP 阶段返回 5xx，隔离标记进入待审核，扫描暂不可用时返回 4xx 等待对端重试。安装后监控病毒库更新时间和可用内存。使用 `docker compose` 时沿用脚本输出中的项目名、环境文件与 `-f` 参数，追加 `ps -a` 或 `logs --tail 80 scan clamav mailserver`。日志可能含隐私，请勿直接公开。
+3. 入站通过 Rspamd 和 ClamAV 检查。拒绝策略或病毒命中可在 SMTP 阶段返回 5xx，隔离标记进入待审核，扫描暂不可用时返回 4xx 等待对端重试。仪表盘每分钟分别检查 ClamAV 和 Rspamd 的响应。服务在线只表示探测成功，仍需监控病毒库更新时间、可用内存和队列。使用 `docker compose` 时沿用脚本输出中的项目名、环境文件与 `-f` 参数，追加 `ps -a` 或 `logs --tail 80 scan clamav mailserver`。日志可能含隐私，请勿直接公开。
 4. 证书续签后更新专用目录并重新执行上线命令。Stalwart 会重新加载证书，Postfix 会重载配置。Stalwart 新增域名后使用相同 Compose 参数执行 `restart mailserver`。额外域名需要各自的 DNS 记录和签名密钥。
 5. 部署工具不会替你注册域名、改 DNS 或 PTR、申请证书、解除运营商端口限制或保障收件箱排名。发布前的跨域验证使用独立的模拟 DNS 和 SMTP 对端，未向真实客户发信。
 
@@ -65,7 +65,7 @@ python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postm
 
 ## 备份与升级 · Backup and upgrade
 
-**应用备份**　在后台生成归档，下载后将它当作含有邮件和密码散列的敏感数据保存。上传和恢复是两个步骤。恢复会重写业务记录，合并可识别的独立邮件文件，并结束现有登录会话。恢复前暂停写入并保留完整冷备份。v2.5.5 归档可用于 Postfix 方案。v2.6.0 归档会校验引擎。Stalwart 的邮件、索引和队列使用 PostgreSQL 的独立 `mailstore` 架构，后台归档不含这部分。
+**应用备份**　在后台生成归档，下载后将它当作含有邮件和密码散列的敏感数据保存。上传和恢复是两个步骤。恢复会重写业务记录，合并可识别的独立邮件文件，并结束现有登录会话。恢复前暂停写入并保留完整冷备份。v2.5.5 归档可用于 Postfix 方案。v2.6 系列归档会校验引擎。Stalwart 的邮件、索引和队列使用 PostgreSQL 的独立 `mailstore` 架构，后台归档不含这部分。
 
 **整机备份**　记录当前版本、架构、项目名、启动命令和镜像版本。停掉同一项目的服务，确认没有其他容器写入这些卷。使用存储快照或备份工具同时保存该项目的全部 Docker 卷、受保护的环境文件、外部 TLS 目录和部署目录。包含数据库、Maildir 或 Stalwart 存储、审核原件、凭据、DKIM 密钥和局域网 CA。备份应加密并在隔离环境中演练恢复。不要使用 `down -v` 清理正式实例。
 
@@ -95,7 +95,7 @@ python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postm
 python3 deploy/public.py example.org "$PUBLIC_IPV4" /srv/mail-tls --sender postmaster
 ```
 
-The launcher validates DNS, TLS and key matching before publishing a new MX. It activates Rspamd, ClamAV and outbound DKIM signing. A DMARC quarantine verdict goes to manual review. A scanner outage defers delivery. Check antivirus updates and logs regularly. Renew certificates externally and repeat the launch command to reload them.
+The launcher validates DNS, TLS and key matching before publishing a new MX. It activates Rspamd, ClamAV and outbound DKIM signing. A DMARC quarantine verdict goes to manual review. A scanner outage defers delivery. The dashboard checks ClamAV and Rspamd independently every minute. A ping confirms reachability only. Check antivirus updates, logs and queue depth regularly. Renew certificates externally and repeat the launch command to reload them.
 
 The optional `--sender` flag creates and authorizes one mailbox on first initialization only. Retrieve credentials using the printed commands in a private terminal and change them immediately. Explicitly authorize any other senders in the console. External recipients are denied by default. A deny rule wins at equal priority. Mandatory copies require a local mailbox.
 
