@@ -1,12 +1,16 @@
-# 企业邮箱系统 Rust 版 · Enterprise Mail Rust
+# 开源企业邮箱系统 · Enterprise Mail Rust
+
+[项目官网](https://xiaochi222.github.io/enterprise-mail-rust/) · [原版后台演示](https://xiaochi222.github.io/enterprise-mail-rust/demo/) · [部署教程](https://xiaochi222.github.io/enterprise-mail-rust/deploy/) · [项目说明与源码](https://xiaochi222.github.io/enterprise-mail-rust/readme/) · [使用说明纯文本](https://xiaochi222.github.io/enterprise-mail-rust/llms-full.txt) · [压力测试](https://xiaochi222.github.io/enterprise-mail-rust/benchmark/) · [English site](https://xiaochi222.github.io/enterprise-mail-rust/en/)
 
 **作者 / Author**　谢嘉鑫 · `enterprise-mail-rust` · v2.5.5 · [MIT](LICENSE) · [English](#english) · [运行截图](#screenshots) · [赞助与联系](#support)
 
-**企业邮箱系统 Rust 版** 是谢嘉鑫开发的开源、自托管内部邮件系统，可用 Docker Compose 一键部署。管理员在一个后台开通邮箱、配置分发组、审核邮件和备份数据，团队成员用浏览器收发邮件。管理服务使用 Rust 和 Axum，前端使用 Vue 3 和 Element Plus，数据存储在 PostgreSQL 16。
+**Enterprise Mail Rust** 是谢嘉鑫开发的自托管企业邮箱系统。采用 MIT 许可，可免费商用，支持 Docker Compose 一键部署。管理员在一个后台开通邮箱、配置分发组、审核邮件和备份数据，团队成员用浏览器收发邮件。管理服务使用 Rust 和 Axum，前端使用 Vue 3 和 Element Plus，数据存储在 PostgreSQL 16。
 
 **Enterprise Mail Rust** is an open-source, self-hosted mail server and administration console for internal teams. One Docker Compose command starts the Rust (Axum) API, Vue 3 console, PostgreSQL 16, Postfix, Dovecot and Roundcube Webmail. It supports distribution groups, message review, attachment filtering and backup restoration.
 
-[![管理仪表盘，显示当天邮件、待审核邮件和近七天邮件量 / Admin dashboard](https://github.com/user-attachments/assets/b3a1d476-be43-4e73-8c00-4c6745e5f41d)](https://github.com/user-attachments/assets/b3a1d476-be43-4e73-8c00-4c6745e5f41d)
+[![管理仪表盘，显示当天邮件、待审核邮件和近七天邮件量 / Admin dashboard](https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png)](https://xiaochi222.github.io/enterprise-mail-rust/assets/dashboard.png)
+
+[![Verify mail delivery](https://github.com/xiaochi222/enterprise-mail-rust/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/xiaochi222/enterprise-mail-rust/actions/workflows/verify.yml)
 
 ## 一键部署
 
@@ -60,6 +64,8 @@ docker compose exec -T api cat /run/keys/admin
 
 ## English
 
+[Online demo](https://xiaochi222.github.io/enterprise-mail-rust/demo/) · [English deployment guide](https://xiaochi222.github.io/enterprise-mail-rust/en/#deploy) · [Plain text and source index](https://xiaochi222.github.io/enterprise-mail-rust/readme/#source)
+
 ### Deploy in one command
 
 Install Git and Docker with Linux containers and a Compose version that supports `up --wait`. The first build downloads images and dependencies. Run this in Bash, PowerShell 7 or Command Prompt.
@@ -97,9 +103,9 @@ These screenshots show a running instance with fictional data. Select an image t
 
 | 邮箱账号 · Mailboxes | 过滤规则 · Content filters |
 | :---: | :---: |
-| [![邮箱账号管理 / Mailbox administration](https://github.com/user-attachments/assets/346a2684-ccf1-4002-96d9-e66ca6545a32)](https://github.com/user-attachments/assets/346a2684-ccf1-4002-96d9-e66ca6545a32) | [![敏感词与附件过滤 / Keyword and attachment filters](https://github.com/user-attachments/assets/8887d528-c91c-4fad-99ff-f5eb36f31812)](https://github.com/user-attachments/assets/8887d528-c91c-4fad-99ff-f5eb36f31812) |
+| [![邮箱账号管理 / Mailbox administration](https://xiaochi222.github.io/enterprise-mail-rust/assets/accounts.png)](https://xiaochi222.github.io/enterprise-mail-rust/assets/accounts.png) | [![敏感词与附件过滤 / Keyword and attachment filters](https://xiaochi222.github.io/enterprise-mail-rust/assets/filters.png)](https://xiaochi222.github.io/enterprise-mail-rust/assets/filters.png) |
 | **邮件审核 · Message review** | **网页邮箱 · Webmail** |
-| [![待审核邮件 / Pending messages](https://github.com/user-attachments/assets/6eccd07d-73ac-4211-94de-220e60224170)](https://github.com/user-attachments/assets/6eccd07d-73ac-4211-94de-220e60224170) | [![网页邮箱收件箱 / Roundcube inbox](https://github.com/user-attachments/assets/c0115840-ca8e-4a10-a148-2e7eec0c715e)](https://github.com/user-attachments/assets/c0115840-ca8e-4a10-a148-2e7eec0c715e) |
+| [![待审核邮件 / Pending messages](https://xiaochi222.github.io/enterprise-mail-rust/assets/review.png)](https://xiaochi222.github.io/enterprise-mail-rust/assets/review.png) | [![网页邮箱收件箱 / Roundcube inbox](https://xiaochi222.github.io/enterprise-mail-rust/assets/webmail.png)](https://xiaochi222.github.io/enterprise-mail-rust/assets/webmail.png) |
 
 ## Support
 
@@ -111,6 +117,6 @@ If this project helps your team, you can support its development with a voluntar
 
 | 微信支付 · WeChat Pay | 支付宝 · Alipay |
 | :---: | :---: |
-| <img src="https://github.com/user-attachments/assets/947d552c-80ff-4064-bdbb-ae8ccb498020" width="220" alt="微信赞助码 / WeChat Pay"> | <img src="https://github.com/user-attachments/assets/c74b4236-2821-454a-a35d-90d6ef99f3a1" width="199" alt="支付宝赞助码 / Alipay"> |
+| <img src="https://xiaochi222.github.io/enterprise-mail-rust/assets/wechat-pay.jpg" width="220" alt="微信赞助码 / WeChat Pay"> | <img src="https://xiaochi222.github.io/enterprise-mail-rust/assets/alipay.jpg" width="199" alt="支付宝赞助码 / Alipay"> |
 
 Copyright © 2026 谢嘉鑫 · [MIT License](LICENSE)
